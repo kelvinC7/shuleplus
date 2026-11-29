@@ -192,6 +192,7 @@ export function UsersAccessView() {
   const [editUser, setEditUser] = useState<OrgUser | null>(null);
   const [resetUser, setResetUser] = useState<OrgUser | null>(null);
   const [deleteUser, setDeleteUser] = useState<OrgUser | null>(null);
+  const [statusConfirm, setStatusConfirm] = useState<{ user: OrgUser; nextStatus: UserStatus } | null>(null);
   const [menuUserId, setMenuUserId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
@@ -329,7 +330,12 @@ export function UsersAccessView() {
     setBusyUserId(userId);
     try {
       await orgAdminApi.updateStatus(userId, status);
-      toast.success(`User status updated to ${status.replace(/_/g, ' ')}`, 'Status updated');
+      toast.success(
+        status === 'ACTIVE' ? 'User activated successfully.' : 'User deactivated successfully.',
+        status === 'ACTIVE' ? 'User activated' : 'User deactivated',
+      );
+      setStatusConfirm(null);
+      setMenuUserId(null);
       await reload();
     } catch (err: unknown) {
       const message =
@@ -339,6 +345,13 @@ export function UsersAccessView() {
     } finally {
       setBusyUserId(null);
     }
+  }
+
+  function requestStatusChange(userId: string, status: UserStatus) {
+    const user = users.find((u) => u.id === userId);
+    if (!user) return;
+    setMenuUserId(null);
+    setStatusConfirm({ user, nextStatus: status });
   }
 
   async function handleDeleteUser(user: OrgUser) {
@@ -515,6 +528,68 @@ export function UsersAccessView() {
               >
                 <Trash2 className="size-4" />
                 {busyUserId === deleteUser.id ? 'Deleting…' : 'Delete user'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {statusConfirm ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span
+                className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  statusConfirm.nextStatus === 'ACTIVE'
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-amber-50 text-amber-700'
+                }`}
+              >
+                {statusConfirm.nextStatus === 'ACTIVE' ? <Play className="size-5" /> : <Pause className="size-5" />}
+              </span>
+              <div>
+                <h3 className="font-montserrat text-lg font-semibold text-navy">
+                  {statusConfirm.nextStatus === 'ACTIVE' ? 'Activate user?' : 'Deactivate user?'}
+                </h3>
+                <p className="mt-1 text-sm text-slate-500">
+                  {statusConfirm.nextStatus === 'ACTIVE' ? (
+                    <>
+                      <strong className="text-navy">{statusConfirm.user.firstName} {statusConfirm.user.lastName}</strong> will be able to sign in and access assigned modules again.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-navy">{statusConfirm.user.firstName} {statusConfirm.user.lastName}</strong> will be signed out of active access until reactivated. Their assigned modules will remain configured.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                disabled={busyUserId === statusConfirm.user.id}
+                onClick={() => setStatusConfirm(null)}
+                className="h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-navy hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyUserId === statusConfirm.user.id}
+                onClick={() => void changeStatus(statusConfirm.user.id, statusConfirm.nextStatus)}
+                className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold text-white disabled:opacity-50 ${
+                  statusConfirm.nextStatus === 'ACTIVE'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-amber-600 hover:bg-amber-700'
+                }`}
+              >
+                {statusConfirm.nextStatus === 'ACTIVE' ? <Play className="size-4" /> : <Pause className="size-4" />}
+                {busyUserId === statusConfirm.user.id
+                  ? statusConfirm.nextStatus === 'ACTIVE' ? 'Activating…' : 'Deactivating…'
+                  : statusConfirm.nextStatus === 'ACTIVE' ? 'Activate user' : 'Deactivate user'}
               </button>
             </div>
           </div>
@@ -847,7 +922,7 @@ export function UsersAccessView() {
                     onReset={() => setResetUser(row)}
                     onDelete={() => setDeleteUser(row)}
                     onToggleMenu={() => setMenuUserId((id) => (id === row.id ? null : row.id))}
-                    onChangeStatus={changeStatus}
+                    onChangeStatus={requestStatusChange}
                   />
                 ))
               )}
@@ -878,7 +953,7 @@ export function UsersAccessView() {
                 onEdit={() => setEditUser(row)}
                 onReset={() => setResetUser(row)}
                 onDelete={() => setDeleteUser(row)}
-                onChangeStatus={changeStatus}
+                onChangeStatus={requestStatusChange}
               />
             ))
           )}
@@ -1129,51 +1204,50 @@ function UserMobileCard({
         <button
           type="button"
           onClick={onManage}
-          className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-navy"
+          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-navy hover:bg-slate-50"
         >
           <Network className="size-3.5" /> Modules
         </button>
         <button
           type="button"
           onClick={onEdit}
-          className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-navy"
+          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-navy hover:bg-slate-50"
         >
           <Pencil className="size-3.5" /> Edit
         </button>
-        {!isAdmin && row.status === 'ACTIVE' ? (
+        {row.status === 'ACTIVE' ? (
           <button
             type="button"
             disabled={busyUserId === row.id}
             onClick={() => onChangeStatus(row.id, 'SUSPENDED')}
-            className="inline-flex items-center justify-center rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
           >
-            <Pause className="size-3.5" />
+            <Pause className="size-3.5" /> Deactivate
           </button>
-        ) : null}
-        {!isAdmin && row.status !== 'ACTIVE' ? (
+        ) : (
           <button
             type="button"
             disabled={busyUserId === row.id}
             onClick={() => onChangeStatus(row.id, 'ACTIVE')}
-            className="inline-flex items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
           >
-            <Play className="size-3.5" />
+            <Play className="size-3.5" /> Activate
           </button>
-        ) : null}
+        )}
         <button
           type="button"
           onClick={onReset}
-          className="inline-flex items-center justify-center rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-navy"
+          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-navy hover:bg-slate-50"
         >
-          <KeyRound className="size-3.5" />
+          <KeyRound className="size-3.5" /> Reset
         </button>
-        {!isAdmin ? (
+        {isAdmin ? (
           <button
             type="button"
             onClick={onDelete}
-            className="inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
           >
-            <Trash2 className="size-3.5" />
+            <Trash2 className="size-3.5" /> Delete
           </button>
         ) : null}
       </div>
@@ -1204,38 +1278,32 @@ function UserActions({
   onToggleMenu: () => void;
   onChangeStatus: (userId: string, status: UserStatus) => void;
 }) {
+  const busy = busyUserId === row.id;
   return (
-    <div className="flex items-center gap-1">
-      <button
-        type="button"
-        title="Manage modules"
-        onClick={onManage}
-        className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 hover:text-navy"
-      >
-        <Network className="size-4" />
-      </button>
-      {!isAdmin && row.status === 'ACTIVE' ? (
+    <div className="flex items-center gap-1.5">
+      {row.status === 'ACTIVE' ? (
         <button
           type="button"
-          title="Suspend"
-          disabled={busyUserId === row.id}
+          title="Deactivate"
+          disabled={busy}
           onClick={() => onChangeStatus(row.id, 'SUSPENDED')}
-          className="rounded-lg p-2 text-primary transition hover:bg-primary/10 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
         >
-          <Pause className="size-4" />
+          <Pause className="size-3.5" />
+          <span className="hidden xl:inline">Deactivate</span>
         </button>
-      ) : null}
-      {!isAdmin && row.status !== 'ACTIVE' ? (
+      ) : (
         <button
           type="button"
           title="Activate"
-          disabled={busyUserId === row.id}
+          disabled={busy}
           onClick={() => onChangeStatus(row.id, 'ACTIVE')}
-          className="rounded-lg p-2 text-emerald-600 transition hover:bg-emerald-50 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
         >
-          <Play className="size-4" />
+          <Play className="size-3.5" />
+          <span className="hidden xl:inline">Activate</span>
         </button>
-      ) : null}
+      )}
       <div className="relative">
         <button
           type="button"
@@ -1244,46 +1312,68 @@ function UserActions({
             e.stopPropagation();
             onToggleMenu();
           }}
-          className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 hover:text-navy"
+          className="rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:bg-slate-100 hover:text-navy"
         >
           <MoreVertical className="size-4" />
         </button>
         {menuUserId === row.id ? (
           <div
-            className="absolute right-0 top-10 z-20 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl"
+            className="absolute right-0 top-10 z-20 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1.5 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-navy hover:bg-slate-50"
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-navy hover:bg-slate-50"
               onClick={onEdit}
             >
-              <Pencil className="size-3.5" />
+              <Pencil className="size-4 text-slate-500" />
               Edit profile
             </button>
             <button
               type="button"
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-navy hover:bg-slate-50"
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-navy hover:bg-slate-50"
               onClick={onManage}
             >
-              <Network className="size-3.5" />
-              Modules
+              <Network className="size-4 text-slate-500" />
+              Manage modules
             </button>
             <button
               type="button"
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-navy hover:bg-slate-50"
+              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-navy hover:bg-slate-50"
               onClick={onReset}
             >
-              <KeyRound className="size-3.5" />
+              <KeyRound className="size-4 text-slate-500" />
               Reset password
             </button>
-            {!isAdmin ? (
+            <div className="my-1 border-t border-slate-100" />
+            {row.status === 'ACTIVE' ? (
               <button
                 type="button"
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-rose-600 hover:bg-rose-50"
+                disabled={busy}
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-amber-700 hover:bg-amber-50 disabled:opacity-50"
+                onClick={() => onChangeStatus(row.id, 'SUSPENDED')}
+              >
+                <Pause className="size-4" />
+                Deactivate user
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                onClick={() => onChangeStatus(row.id, 'ACTIVE')}
+              >
+                <Play className="size-4" />
+                Activate user
+              </button>
+            )}
+            {isAdmin ? (
+              <button
+                type="button"
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-rose-600 hover:bg-rose-50"
                 onClick={onDelete}
               >
-                <Trash2 className="size-3.5" />
+                <Trash2 className="size-4" />
                 Delete user
               </button>
             ) : null}

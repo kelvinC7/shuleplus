@@ -124,6 +124,17 @@ export const ACADEMIC_NAV: AcademicNavItem[] = [
     ],
   },
   {
+    label: 'Academic Performance',
+    icon: 'analytics',
+    children: [
+      { label: 'Performance Overview', href: '/performance-analysis' },
+      { label: 'Overall Proclamation', href: '/performance/proclamation' },
+      { label: 'Subject Achievement', href: '/performance/subject-achievement' },
+      { label: 'Subject Rankings', href: '/performance/subject-rankings' },
+      { label: 'Detailed Marks Analysis', href: '/performance/detailed-marks' },
+    ],
+  },
+  {
     label: 'Analytics',
     icon: 'analytics',
     children: [
@@ -175,7 +186,7 @@ export function isAcademicNavGroupActive(label: string, pathname: string): boole
   if (label === 'Results') return isResultsGroupActive(pathname);
   if (label === 'Courses') return isCoursesGroupActive(pathname);
   if (label === 'Nursery') return pathname.startsWith('/nursery');
-  if (label === 'Academic Performance') return pathname.startsWith('/academic-performance');
+  if (label === 'Academic Performance') return pathname.startsWith('/performance-analysis') || pathname.startsWith('/performance/') || pathname.startsWith('/academic-performance');
   if (label === 'Analytics') return pathname.startsWith('/analytics');
   return false;
 }

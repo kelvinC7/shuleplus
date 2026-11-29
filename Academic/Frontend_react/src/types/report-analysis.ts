@@ -20,8 +20,10 @@ export type ReportAnalysisStudent = {
   studentId: string;
   name: string;
   admissionNo: string | null;
+  gender?: string | null;
   classLabel: string;
   average: number | null;
+  totalMarks?: number | null;
   position: number | null;
   classSize: number;
   band: { label: string; color: string; min: number } | null;

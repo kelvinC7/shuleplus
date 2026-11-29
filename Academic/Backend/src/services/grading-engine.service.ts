@@ -2288,6 +2288,7 @@ export class GradingEngineService {
           firstName: r.firstName ?? '',
           lastName: r.lastName ?? '',
           admissionNo: r.studentCode || r.studentUid || null,
+          gender: r.gender ?? r.sex ?? null,
         }))
       );
 
@@ -2465,12 +2466,17 @@ export class GradingEngineService {
       const delta = average != null && previousAverage != null ? roundPct(average - previousAverage) : null;
       const band = average != null ? bandForAverage(average, bands) : null;
       const best = [...entered].sort((a, b) => b.percentage - a.percentage)[0] ?? null;
+      const totalMarks = entered.length
+        ? roundPct(entered.reduce((sum, s) => sum + (Number(s.percentage) || 0), 0))
+        : null;
       return {
         studentId: id,
         name: roster ? [roster.firstName, roster.lastName].filter(Boolean).join(' ') || 'Student' : 'Student',
         admissionNo: roster?.admissionNo ?? null,
+        gender: roster?.gender ?? null,
         classLabel: current.classLabel,
         average,
+        totalMarks,
         position: average != null ? current.positions.get(id) ?? null : null,
         classSize: current.rankedSize,
         band: band ? { label: band.label, color: band.color, min: band.min } : null,

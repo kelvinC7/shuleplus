@@ -37,6 +37,10 @@ import GradingScalePage from '@/pages/GradingScalePage';
 import ReportCardV2Page from '@/pages/ReportCardV2Page';
 import ReportAnalysisPage from '@/pages/ReportAnalysisPage';
 import AcademicPerformancePage from '@/pages/AcademicPerformancePage';
+import ProclamationListPage from '@/pages/ProclamationListPage';
+import SubjectAchievementPage from '@/pages/SubjectAchievementPage';
+import SubjectRankingsPage from '@/pages/SubjectRankingsPage';
+import DetailedMarksAnalysisPage from '@/pages/DetailedMarksAnalysisPage';
 import ExaminationTypesPage from '@/pages/ExaminationTypesPage';
 import NurseryReportsPage from '@/pages/NurseryReportsPage';
 import NurserySettingsPage from '@/pages/NurserySettingsPage';
@@ -130,6 +134,10 @@ const router = createBrowserRouter([
           { path: 'report-cards/legacy', element: <ReportCardsPage /> },
           { path: 'report-analysis', element: <ReportAnalysisPage /> },
           { path: 'academic-performance', element: <AcademicPerformancePage /> },
+          { path: 'performance/proclamation', element: <ProclamationListPage /> },
+          { path: 'performance/subject-achievement', element: <SubjectAchievementPage /> },
+          { path: 'performance/subject-rankings', element: <SubjectRankingsPage /> },
+          { path: 'performance/detailed-marks', element: <DetailedMarksAnalysisPage /> },
           { path: 'nursery/reports', element: <NurseryReportsPage /> },
           { path: 'nursery/settings', element: <OrgWideOnly><NurserySettingsPage /></OrgWideOnly> },
           { path: 'marks-demo', element: <MarksDemoPage /> },

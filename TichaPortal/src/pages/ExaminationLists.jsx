@@ -39,8 +39,11 @@ import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
 import CancelOutlinedIcon from '@mui/icons-material/CancelOutlined';
 import AccessTimeOutlinedIcon from '@mui/icons-material/AccessTimeOutlined';
 import AssignmentLateOutlinedIcon from '@mui/icons-material/AssignmentLateOutlined';
+import useMediaQuery from '@mui/material/useMediaQuery';
+import { useTheme } from '@mui/material/styles';
 import { useTpToast } from '../components/TpToast.jsx';
-import { fetchMyExaminationInvigilatorAssignments, fetchExaminationAttendance, markExaminationAttendance } from '../services/teacherPortalApi';
+import { fetchMyExaminationInvigilatorAssignments, fetchExaminationAttendance, fetchSchoolProfile, markExaminationAttendance } from '../services/teacherPortalApi';
+import { API_BASE_URL } from '../services/api';
 
 const NAVY = '#000435';
 
@@ -104,6 +107,32 @@ function escapeHtml(v) {
   return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+const API_ORIGIN = String(API_BASE_URL || '').replace(/\/api\/?$/, '') || '';
+
+function toAssetUrl(rawPath) {
+  const p = String(rawPath || '').trim();
+  if (!p) return null;
+  if (/^https?:\/\//i.test(p) || p.startsWith('data:')) return p;
+  return `${API_ORIGIN}${p.startsWith('/') ? p : `/${p}`}`;
+}
+
+async function loadImageDataUrl(url) {
+  if (!url) return null;
+  try {
+    const res = await fetch(url, { credentials: 'include' });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
 function printHtml(title, bodyHtml) {
   const w = window.open('', '_blank');
   if (!w) return;
@@ -149,16 +178,27 @@ export default function ExaminationLists() {
   const [attOpen, setAttOpen] = useState(false);
   const [attSaving, setAttSaving] = useState(false);
   const [attError, setAttError] = useState('');
+  const [schoolProfile, setSchoolProfile] = useState(null);
+  const theme = useTheme();
+  const fullScreenDialog = useMediaQuery(theme.breakpoints.down('md'));
 
   async function load() {
     setLoading(true); setError('');
     try {
-      const data = await fetchMyExaminationInvigilatorAssignments();
-      const rows = Array.isArray(data) ? data : (data?.assignments || []);
-      setAssignments(rows);
-    } catch (e) {
-      setError(e?.response?.data?.message || e?.message || 'Failed to load examination assignments');
-      setAssignments([]);
+      const [assignRes, schoolRes] = await Promise.allSettled([
+        fetchMyExaminationInvigilatorAssignments(),
+        fetchSchoolProfile(),
+      ]);
+      if (assignRes.status === 'fulfilled') {
+        const data = assignRes.value;
+        const rows = Array.isArray(data) ? data : (data?.assignments || []);
+        setAssignments(rows);
+      } else {
+        const e = assignRes.reason;
+        setError(e?.response?.data?.message || e?.message || 'Failed to load examination assignments');
+        setAssignments([]);
+      }
+      if (schoolRes.status === 'fulfilled') setSchoolProfile(schoolRes.value || null);
     } finally { setLoading(false); }
   }
   useEffect(() => { load(); }, []);
@@ -219,16 +259,32 @@ export default function ExaminationLists() {
     const pageHeight = doc.internal.pageSize.getHeight();
     const navy = [0, 4, 53];
     const amber = [252, 176, 56];
+    const slate = [71, 85, 105];
     const palette = [[37,99,235],[5,150,105],[217,119,6],[124,58,237],[220,38,38],[8,145,178],[79,70,229],[15,118,110]];
 
+    const schoolName = schoolProfile?.schoolName || schoolProfile?.name || schoolProfile?.organizationName || 'School';
+    const schoolAddress = schoolProfile?.address || schoolProfile?.location || '';
+    const logoUrl = toAssetUrl(schoolProfile?.logoUrl || schoolProfile?.logo_url || schoolProfile?.logo || schoolProfile?.schoolLogo);
+    const logoData = await loadImageDataUrl(logoUrl);
+
     const drawHeader = () => {
-      doc.setFillColor(...navy); doc.rect(0, 0, pageWidth, 70, 'F');
-      doc.setFillColor(...amber); doc.rect(0, 70, pageWidth, 4, 'F');
-      doc.setTextColor(255,255,255); doc.setFont('helvetica','bold'); doc.setFontSize(16);
-      doc.text('Examination Room List', margin, 28);
-      doc.setFont('helvetica','normal'); doc.setFontSize(9); doc.setTextColor(226,232,240);
-      doc.text(`${a.examName || 'Examination'} • ${a.examCode || ''} / ${a.listCode || ''} • ${a.year || ''} ${a.term || ''}`, margin, 45);
-      doc.text(`${fmtDate(a.examDate)} • ${a.sessionName || ''} • Room: ${a.roomName || ''}${a.roomNumber ? ` (${a.roomNumber})` : ''}`, margin, 58);
+      doc.setFillColor(...navy); doc.rect(0, 0, pageWidth, 74, 'F');
+      doc.setFillColor(...amber); doc.rect(0, 74, pageWidth, 3, 'F');
+      if (logoData) {
+        try { doc.addImage(logoData, 'PNG', margin, 14, 46, 46); } catch { /* ignore */ }
+      }
+      const hx = logoData ? margin + 58 : margin;
+      doc.setTextColor(255,255,255); doc.setFont('helvetica','bold'); doc.setFontSize(15);
+      doc.text(String(schoolName), hx, 26);
+      doc.setFont('helvetica','normal'); doc.setFontSize(9.5); doc.setTextColor(226,232,240);
+      doc.text('Examination Room List', hx, 41);
+      const sub = [a.examName, a.year, a.term].filter(Boolean).join(' • ');
+      doc.setFontSize(8.5); doc.text(sub || 'Examination', hx, 55);
+      if (schoolAddress) { doc.setFontSize(7.5); doc.text(String(schoolAddress), hx, 67); }
+      doc.setTextColor(255,255,255); doc.setFont('helvetica','bold'); doc.setFontSize(9);
+      doc.text(String(a.listCode || ''), pageWidth - margin, 26, { align: 'right' });
+      doc.setFont('helvetica','normal'); doc.setFontSize(8); doc.setTextColor(226,232,240);
+      doc.text(String(a.examCode || ''), pageWidth - margin, 40, { align: 'right' });
     };
 
     const groups = [];
@@ -240,15 +296,32 @@ export default function ExaminationLists() {
     }
 
     drawHeader();
-    let y = 90;
-    doc.setFillColor(248,250,252); doc.roundedRect(margin, y, pageWidth - margin * 2, 34, 6, 6, 'F');
-    doc.setTextColor(...navy); doc.setFont('helvetica','bold'); doc.setFontSize(8.5);
-    doc.text(`Classes: ${(a.classAssigned||[]).join(', ') || '—'}`, margin + 10, y + 13);
-    doc.setFont('helvetica','normal'); doc.setTextColor(71,85,105);
-    doc.text(`Invigilators: ${(a.invigilators||[]).join(', ') || '—'}   |   Students: ${(a.roomStudents||[]).length}`, margin + 10, y + 25);
-    y += 46;
+    let y = 92;
+    const infoRows = [
+      ['Examination', `${a.examName || '—'} (${a.examCode || '—'})`],
+      ['List / Term', `${a.listCode || '—'} • ${a.year || ''} ${a.term || ''}`.trim()],
+      ['Date / Session', `${fmtDate(a.examDate)} • ${a.sessionName || (a.session === 'MORNING' ? 'Morning' : 'Afternoon')}${a.startTime || a.endTime ? ` (${a.startTime || ''}-${a.endTime || ''})` : ''}`],
+      ['Room', `${a.roomName || '—'}${a.roomNumber ? ` (${a.roomNumber})` : ''}`],
+      ['Classes', (a.classAssigned || []).join(', ') || '—'],
+      ['Invigilators', (a.invigilators || []).join(', ') || '—'],
+    ];
+    const cardH = 20 * Math.ceil(infoRows.length / 2) + 16;
+    doc.setFillColor(248,250,252); doc.setDrawColor(226,232,240);
+    doc.roundedRect(margin, y, pageWidth - margin * 2, cardH, 6, 6, 'FD');
+    const colW = (pageWidth - margin * 2 - 24) / 2;
+    infoRows.forEach((row, i) => {
+      const col = i % 2; const r = Math.floor(i / 2);
+      const x = margin + 12 + col * (colW + 12);
+      const yy = y + 16 + r * 20;
+      doc.setFont('helvetica','bold'); doc.setFontSize(7.5); doc.setTextColor(...slate);
+      doc.text(`${row[0]}:`, x, yy);
+      doc.setFont('helvetica','normal'); doc.setTextColor(15,23,42);
+      const val = doc.splitTextToSize(String(row[1]), colW - 68);
+      doc.text(val[0] || '—', x + 66, yy);
+    });
+    y += cardH + 14;
 
-    const cols = [margin, margin + 34, margin + 122, margin + 360];
+    const cols = [margin, margin + 34, margin + 118, margin + 350];
     const drawTableHead = () => {
       doc.setFillColor(241,245,249); doc.rect(margin, y - 10, pageWidth - margin * 2, 20, 'F');
       doc.setTextColor(15,23,42); doc.setFont('helvetica','bold'); doc.setFontSize(8);
@@ -261,7 +334,7 @@ export default function ExaminationLists() {
     for (let gi = 0; gi < groups.length; gi++) {
       const g = groups[gi];
       const accent = palette[gi % palette.length];
-      if (y > pageHeight - 70) { doc.addPage(); drawHeader(); y = 90; drawTableHead(); }
+      if (y > pageHeight - 70) { doc.addPage(); drawHeader(); y = 92; drawTableHead(); }
       doc.setFillColor(accent[0], accent[1], accent[2]); doc.rect(margin, y - 10, 4, 20, 'F');
       doc.setFillColor(Math.min(255, accent[0] + 210), Math.min(255, accent[1] + 210), Math.min(255, accent[2] + 210));
       doc.rect(margin + 4, y - 10, pageWidth - margin * 2 - 4, 20, 'F');
@@ -276,7 +349,7 @@ export default function ExaminationLists() {
         const nameLines = doc.splitTextToSize(String(st.studentName || ''), cols[3] - cols[2] - 10);
         const classLines = doc.splitTextToSize(String(st.className || '—'), pageWidth - margin - cols[3] - 6);
         const rowH = Math.max(16, nameLines.length * 11, classLines.length * 11) + 6;
-        if (y + rowH > pageHeight - 40) { doc.addPage(); drawHeader(); y = 90; drawTableHead(); }
+        if (y + rowH > pageHeight - 40) { doc.addPage(); drawHeader(); y = 92; drawTableHead(); }
         doc.setFillColor(accent[0], accent[1], accent[2]); doc.rect(margin, y - 10, 2, rowH, 'F');
         if (rowNo % 2 === 0) { doc.setFillColor(248,250,252); doc.rect(margin + 2, y - 10, pageWidth - margin * 2 - 2, rowH, 'F'); }
         doc.setTextColor(51,65,85); doc.setFont('helvetica','normal'); doc.setFontSize(8.5);
@@ -298,15 +371,15 @@ export default function ExaminationLists() {
     const pageCount = doc.getNumberOfPages();
     for (let i = 1; i <= pageCount; i++) {
       doc.setPage(i);
-      doc.setFontSize(8); doc.setTextColor(100,116,139);
-      doc.text('Generated from TichaPortal', margin, pageHeight - 18);
-      doc.text(`Page ${i} of ${pageCount}`, pageWidth - margin, pageHeight - 18, { align: 'right' });
+      doc.setDrawColor(226,232,240); doc.line(margin, pageHeight - 28, pageWidth - margin, pageHeight - 28);
+      doc.setFontSize(8); doc.setTextColor(100,116,139); doc.setFont('helvetica','normal');
+      doc.text(`Generated from TichaPortal • ${schoolName}`, margin, pageHeight - 16);
+      doc.text(`Page ${i} of ${pageCount}`, pageWidth - margin, pageHeight - 16, { align: 'right' });
     }
 
     doc.save(`exam-list-${String(a.listCode||'list').replace(/[^a-z0-9_-]+/gi,'_')}-${String(a.roomName||'room').replace(/[^a-z0-9_-]+/gi,'_')}-${toDateKey(a.examDate)}-${a.sessionCode}.pdf`);
   }
-
-  function printAssignment(a) {
+  async function printAssignment(a) {
     const groups = [];
     const map = new Map();
     for (const st of (a.roomStudents || [])) {
@@ -319,30 +392,48 @@ export default function ExaminationLists() {
     const rows = groups.map((g, gi) => {
       const accent = palette[gi % palette.length];
       const head = `<tr class="class-head"><td colspan="4" style="background:${accent}18;color:${accent};font-weight:800;border-left:5px solid ${accent};padding:10px 8px">${escapeHtml(g.className)} <span style="float:right;font-weight:600;color:#64748b">${g.students.length} student${g.students.length===1?'':'s'}</span></td></tr>`;
-      const body = g.students.map((st) => { rowNo += 1; return `<tr><td style="border-left:4px solid ${accent}">${rowNo}</td><td>${escapeHtml(st.studentCode || '—')}</td><td style="font-weight:600">${escapeHtml(st.studentName || '')}</td><td>${escapeHtml(st.className || '—')}</td></tr>`; }).join('');
+      const body = g.students.map((st) => { rowNo += 1; return `<tr><td style="border-left:4px solid ${accent};width:44px">${rowNo}</td><td>${escapeHtml(st.studentCode || '—')}</td><td style="font-weight:600">${escapeHtml(st.studentName || '')}</td><td>${escapeHtml(st.className || '—')}</td></tr>`; }).join('');
       return head + body;
     }).join('');
+
+    const schoolName = schoolProfile?.schoolName || schoolProfile?.name || schoolProfile?.organizationName || 'School';
+    const schoolAddress = schoolProfile?.address || schoolProfile?.location || '';
+    const logoUrl = toAssetUrl(schoolProfile?.logoUrl || schoolProfile?.logo_url || schoolProfile?.logo || schoolProfile?.schoolLogo);
+    const logoData = await loadImageDataUrl(logoUrl);
+    const logoImg = logoData ? `<img src="${logoData}" alt="" style="width:56px;height:56px;object-fit:contain;border-radius:10px;background:#fff;padding:4px" />` : '';
+
     const body = `
       <div class="hero">
-        <h1>Examination Room List</h1>
-        <div class="sub">${escapeHtml(a.examName || 'Examination')} • ${escapeHtml(a.examCode || '')} / ${escapeHtml(a.listCode || '')} • ${escapeHtml(a.year || '')} ${escapeHtml(a.term || '')}</div>
+        <div style="display:flex;align-items:center;gap:14px;">
+          ${logoImg}
+          <div style="flex:1;min-width:0">
+            <div style="font-size:22px;font-weight:800;line-height:1.2">${escapeHtml(schoolName)}</div>
+            <div style="font-size:12px;color:#cbd5e1;margin-top:4px">Examination Room List</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px">${escapeHtml([a.examName, a.year, a.term].filter(Boolean).join(' • ') || 'Examination')}${schoolAddress ? ` • ${escapeHtml(schoolAddress)}` : ''}</div>
+          </div>
+          <div style="text-align:right;font-size:11px;color:#cbd5e1">
+            <div style="font-weight:700;color:#fff">${escapeHtml(a.listCode || '')}</div>
+            <div>${escapeHtml(a.examCode || '')}</div>
+          </div>
+        </div>
       </div>
       <div class="meta">
-        <div><b>Date / Session:</b> ${escapeHtml(fmtDate(a.examDate))} · ${escapeHtml(a.sessionName || '')} ${a.startTime || a.endTime ? `(${escapeHtml(a.startTime || '')} - ${escapeHtml(a.endTime || '')})` : ''}</div>
+        <div><b>Date / Session:</b> ${escapeHtml(fmtDate(a.examDate))} • ${escapeHtml(a.sessionName || (a.session === 'MORNING' ? 'Morning' : 'Afternoon'))}${a.startTime || a.endTime ? ` (${escapeHtml(a.startTime || '')}-${escapeHtml(a.endTime || '')})` : ''}</div>
         <div><b>Room:</b> ${escapeHtml(a.roomName || '')}${a.roomNumber ? ` (${escapeHtml(a.roomNumber)})` : ''}</div>
         <div><b>Class(es):</b> ${escapeHtml((a.classAssigned||[]).join(', ') || '—')}</div>
         <div><b>Invigilator(s):</b> ${escapeHtml((a.invigilators || []).join(', ') || '—')}</div>
+        <div><b>Exam(s):</b> ${escapeHtml((a.examsForRoom||[]).map((e)=>e.courseName).join(', ') || 'See timetable')}</div>
         <div><b>Total Students:</b> ${(a.roomStudents || []).length}</div>
       </div>
-      <table><thead><tr><th style="width:48px">No.</th><th>Student ID</th><th>Student Name</th><th>Class</th></tr></thead><tbody>${rows || '<tr><td colspan="4">No students allocated to this room.</td></tr>'}</tbody></table>`;
-    const styles = `body{font-family:Arial,sans-serif;padding:24px;color:#0f172a}.hero{background:#000435;color:#fff;padding:18px 20px;border-radius:12px;margin-bottom:14px}.hero h1{margin:0;font-size:22px}.sub{font-size:12px;color:#cbd5e1;margin-top:4px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:6px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-bottom:14px;font-size:12px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #e2e8f0;padding:8px;font-size:12px;text-align:left}th{background:#f1f5f9;font-size:11px;text-transform:uppercase;letter-spacing:.03em}tr.class-head td{border-top:2px solid #cbd5e1}`;
+      <table><thead><tr><th style="width:48px">No.</th><th>Student ID</th><th>Student Name</th><th>Class</th></tr></thead><tbody>${rows || '<tr><td colspan="4" style="padding:18px;text-align:center;color:#64748b">No students allocated to this room.</td></tr>'}</tbody></table>
+      <div class="footer-note">Generated from TichaPortal • ${escapeHtml(schoolName)}</div>`;
+    const styles = `@page{margin:14mm}body{font-family:Arial,sans-serif;padding:0;color:#0f172a;-webkit-print-color-adjust:exact;print-color-adjust:exact}.hero{background:#000435;color:#fff;padding:20px 22px;border-radius:14px;margin-bottom:14px;border-bottom:4px solid #FCB038}.meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px;margin-bottom:14px;font-size:12px;line-height:1.5}table{width:100%;border-collapse:collapse}th,td{border:1px solid #e2e8f0;padding:8px 9px;font-size:12px;text-align:left;vertical-align:top}th{background:#f1f5f9;font-size:11px;text-transform:uppercase;letter-spacing:.03em;color:#334155}tr.class-head td{border-top:2px solid #cbd5e1}.footer-note{margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;display:flex;justify-content:space-between}@media (max-width:640px){.meta{grid-template-columns:1fr}}`;
     const w = window.open('', '_blank');
     if (!w) return;
-    w.document.write(`<!doctype html><html><head><title>Examination List - ${escapeHtml(a.roomName || '')}</title><style>${styles}</style></head><body>${body}</body></html>`);
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Examination List - ${escapeHtml(a.roomName || '')}</title><style>${styles}</style></head><body>${body}</body></html>`);
     w.document.close(); w.focus();
-    setTimeout(() => w.print(), 300);
+    setTimeout(() => w.print(), 350);
   }
-
   function withinExamWindow(att) {
     if (!att) return false;
     const today = nowKey();
@@ -462,13 +553,29 @@ export default function ExaminationLists() {
         ) : null}
       </Stack>
 
-      <Dialog open={!!selected} onClose={() => setSelected(null)} fullWidth maxWidth="md" PaperProps={{ sx: { borderRadius: { xs: 2, sm: 3 }, width: '100%', m: { xs: 1, sm: 2 } } }}>
-        <DialogTitle sx={{ pr: 6 }}>
-          <Typography sx={{ fontWeight: 800, color: NAVY }}>Examination Room Details</Typography>
-          {selected ? <Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>{selected.examName} · {selected.roomName} · {fmtDate(selected.examDate)} {selected.sessionName || (selected.session === 'MORNING' ? 'Morning' : 'Afternoon')}</Typography> : null}
-          <IconButton onClick={() => setSelected(null)} sx={{ position: 'absolute', right: 8, top: 8 }}><CloseIcon /></IconButton>
+      <Dialog
+        open={!!selected}
+        onClose={() => setSelected(null)}
+        fullScreen={fullScreenDialog}
+        fullWidth
+        maxWidth="xl"
+        PaperProps={{ sx: { borderRadius: fullScreenDialog ? 0 : 3, overflow: 'hidden', m: fullScreenDialog ? 0 : 2 } }}
+      >
+        <DialogTitle sx={{ px: { xs: 2, sm: 3 }, py: 2, pr: 7, borderBottom: '1px solid #e2e8f0', bgcolor: '#fff' }}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} justifyContent="space-between" alignItems={{ sm: 'center' }}>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: { xs: '1.05rem', sm: '1.2rem' } }}>Examination Room Details</Typography>
+              {selected ? (
+                <Typography sx={{ fontSize: '0.82rem', color: '#64748b', mt: 0.25, wordBreak: 'break-word' }}>
+                  {selected.examName} • {selected.roomName}{selected.roomNumber ? ` (${selected.roomNumber})` : ''} • {fmtDate(selected.examDate)} • {selected.sessionName || (selected.session === 'MORNING' ? 'Morning' : 'Afternoon')}
+                </Typography>
+              ) : null}
+            </Box>
+            {selected ? <Chip size="small" color={selected.past ? 'default' : 'success'} label={selected.past ? 'Completed' : 'Upcoming'} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }} /> : null}
+          </Stack>
+          <IconButton onClick={() => setSelected(null)} sx={{ position: 'absolute', right: 10, top: 10, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}><CloseIcon /></IconButton>
         </DialogTitle>
-        <DialogContent dividers>
+        <DialogContent dividers sx={{ p: { xs: 1.5, sm: 2.5, md: 3 }, bgcolor: '#f8fafc' }}>
           {selected ? (
             <Stack spacing={2}>
               <Paper variant="outlined" sx={{ p: 1.5, bgcolor: '#f8fafc' }}>
@@ -570,12 +677,12 @@ export default function ExaminationLists() {
             </Stack>
           ) : null}
         </DialogContent>
-        <DialogActions sx={{ px: 3, py: 1.5, justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
-          <Button onClick={() => setSelected(null)} sx={{ textTransform: 'none' }}>Close</Button>
-          <Stack direction="row" spacing={1}>
-            <Button variant="outlined" startIcon={<PrintOutlinedIcon />} disabled={!selected} onClick={() => selected && printAssignment(selected)} sx={{ textTransform: 'none' }}>Print</Button>
-            <Button variant="outlined" startIcon={<DownloadOutlinedIcon />} disabled={!selected} onClick={() => selected && downloadAssignmentPdf(selected)} sx={{ textTransform: 'none' }}>Download PDF</Button>
-            <Button variant="contained" startIcon={<DownloadOutlinedIcon />} disabled={!selected} onClick={() => selected && exportAssignment(selected)} sx={{ textTransform: 'none', bgcolor: NAVY }}>Download List (CSV)</Button>
+        <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 1.5, borderTop: '1px solid #e2e8f0', bgcolor: '#fff', flexDirection: { xs: 'column-reverse', sm: 'row' }, alignItems: { xs: 'stretch', sm: 'center' }, justifyContent: 'space-between', gap: 1.25 }}>
+          <Button onClick={() => setSelected(null)} sx={{ textTransform: 'none', borderRadius: 2 }}>Close</Button>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ width: { xs: '100%', sm: 'auto' } }}>
+            <Button variant="outlined" startIcon={<PrintOutlinedIcon />} disabled={!selected} onClick={() => selected && printAssignment(selected)} sx={{ textTransform: 'none', borderRadius: 2 }}>Print</Button>
+            <Button variant="outlined" startIcon={<DownloadOutlinedIcon />} disabled={!selected} onClick={() => selected && void downloadAssignmentPdf(selected)} sx={{ textTransform: 'none', borderRadius: 2 }}>Download PDF</Button>
+            <Button variant="contained" startIcon={<DownloadOutlinedIcon />} disabled={!selected} onClick={() => selected && exportAssignment(selected)} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, '&:hover': { bgcolor: '#001f5c' } }}>Download CSV</Button>
           </Stack>
         </DialogActions>
       </Dialog>

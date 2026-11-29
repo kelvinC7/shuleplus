@@ -131,6 +131,11 @@ function ChildIcon({ href }: { href: string }) {
   if (href.includes('/live')) return <SensorsOutlinedIcon sx={{ fontSize: 18 }} />;
   if (href.includes('/reports')) return <SummarizeOutlinedIcon sx={{ fontSize: 18 }} />;
   if (href.startsWith('/report-cards')) return <SummarizeOutlinedIcon sx={{ fontSize: 18 }} />;
+  if (href.includes('/performance/proclamation')) return <SummarizeOutlinedIcon sx={{ fontSize: 18 }} />;
+  if (href.includes('/performance/subject-achievement')) return <InsightsOutlinedIcon sx={{ fontSize: 18 }} />;
+  if (href.includes('/performance/subject-rankings')) return <GradingOutlinedIcon sx={{ fontSize: 18 }} />;
+  if (href.includes('/performance/detailed-marks')) return <RateReviewOutlinedIcon sx={{ fontSize: 18 }} />;
+  if (href.startsWith('/performance-analysis') || href.startsWith('/academic-performance')) return <InsightsOutlinedIcon sx={{ fontSize: 18 }} />;
   if (href.startsWith('/grading-scales')) return <GradeOutlinedIcon sx={{ fontSize: 18 }} />;
   if (href.startsWith('/competency')) return <PsychologyOutlinedIcon sx={{ fontSize: 18 }} />;
   if (href.startsWith('/mark-corrections')) return <RateReviewOutlinedIcon sx={{ fontSize: 18 }} />;

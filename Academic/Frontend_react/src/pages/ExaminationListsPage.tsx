@@ -50,6 +50,7 @@ import PersonOffOutlinedIcon from '@mui/icons-material/PersonOffOutlined';
 import SchoolOutlinedIcon from '@mui/icons-material/SchoolOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import SearchIcon from '@mui/icons-material/Search';
+import ManageSearchOutlinedIcon from '@mui/icons-material/ManageSearchOutlined';
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
 import { useOrgAcademicPeriod } from '@/contexts/academic-settings-context';
 import { useAuth } from '@/contexts/auth-context';
@@ -1216,29 +1217,58 @@ export default function ExaminationListsPage() {
 
       {detail ? (
         <Paper elevation={0} sx={{ border: '1px solid #e2e8f0', borderRadius: 3, overflow: 'hidden' }}>
-          <Box sx={{ p: 2, px: 2.5, borderBottom: '1px solid #e2e8f0', display: 'flex', gap: 1.5, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-            <Box sx={{ flex: 1, minWidth: 240 }}>
-              <Typography sx={{ fontWeight: 800, color: NAVY }}>Room Allocations</Typography>
-              <Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>{detail.name || 'Examination List'} · {detail.academicYear} {detail.term} · {rooms.length} rooms · {detail.status}</Typography>
-              {detail.status === 'PUBLISHED' ? <Alert severity="success" sx={{ mt: 1, py: 0 }}>Published and protected: student moves and deletion are disabled. Unpublish to make changes.</Alert> : null}
-            </Box>
-            <Stack direction="row" spacing={1} flexWrap="wrap">
-              <TextField size="small" placeholder="Search rooms or classes" value={roomSearch} onChange={(e) => { setRoomSearch(e.target.value); setPage(0); }}
-                slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> } }} sx={{ minWidth: 240 }} />
-              {detail.status !== 'PUBLISHED' ? (
-                <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={() => void openManualRoomDialog()} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, '&:hover': { bgcolor: '#001f5c' } }}>Add Room Manually</Button>
-              ) : null}
-              <Button size="small" variant="outlined" startIcon={<SearchIcon />} onClick={() => void openMasterSearch()} sx={{ textTransform: 'none', borderColor: '#c7d2fe', color: '#3730a3', bgcolor: '#eef2ff', '&:hover': { bgcolor: '#e0e7ff' } }}>Find Student</Button>
-              <Button size="small" variant="outlined" startIcon={<AutorenewOutlinedIcon />} onClick={() => setRegenConfirm(true)} sx={{ textTransform: 'none' }}>Regenerate</Button>
-              <Button size="small" variant="outlined" startIcon={<PrintOutlinedIcon />} onClick={() => printRooms(rooms, true)} sx={{ textTransform: 'none' }}>Print</Button>
-              <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon />} onClick={() => void downloadRoomsPdf(rooms, true)} sx={{ textTransform: 'none' }}>Download PDF</Button>
-              <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon />} onClick={() => exportRoomsExcel(rooms, true)} sx={{ textTransform: 'none' }}>Export Excel</Button>
-              {detail.status !== 'PUBLISHED' ? (
-                <Button size="small" variant="contained" color="success" onClick={() => handlePublishList(detail.id)} sx={{ textTransform: 'none' }}>Publish</Button>
-              ) : (
-                <Button size="small" variant="outlined" color="warning" onClick={() => handleUnpublishList(detail.id)} sx={{ textTransform: 'none' }}>Unpublish</Button>
-              )}
-              <Button size="small" variant="outlined" color="error" startIcon={<DeleteOutlineIcon />} disabled={detail.status === 'PUBLISHED'} onClick={() => handleDeleteList(detail.id)} sx={{ textTransform: 'none' }}>Delete</Button>
+﻿          <Box sx={{ p: { xs: 2, md: 2.5 }, borderBottom: '1px solid #e2e8f0', bgcolor: '#fff' }}>
+            <Stack spacing={2}>
+              <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }}>
+                <Box sx={{ minWidth: 0 }}>
+                  <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                    <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: { xs: '1rem', md: '1.1rem' } }}>Room Allocations</Typography>
+                    <Chip size="small" label={detail.status} color={detail.status === 'PUBLISHED' ? 'success' : detail.status === 'GENERATED' ? 'primary' : 'default'} />
+                  </Stack>
+                  <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mt: 0.25, wordBreak: 'break-word' }}>
+                    {detail.name || 'Examination List'} • {detail.academicYear} {detail.term} • {rooms.length} rooms
+                  </Typography>
+                </Box>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ width: { xs: '100%', md: 'auto' } }}>
+                  {detail.status !== 'PUBLISHED' ? (
+                    <Button size="small" variant="contained" color="success" onClick={() => handlePublishList(detail.id)} sx={{ textTransform: 'none', borderRadius: 2, flex: { xs: '1 1 140px', md: '0 0 auto' } }}>Publish</Button>
+                  ) : (
+                    <Button size="small" variant="outlined" color="warning" onClick={() => handleUnpublishList(detail.id)} sx={{ textTransform: 'none', borderRadius: 2, flex: { xs: '1 1 140px', md: '0 0 auto' } }}>Unpublish</Button>
+                  )}
+                  <Button size="small" variant="outlined" color="error" startIcon={<DeleteOutlineIcon />} disabled={detail.status === 'PUBLISHED'} onClick={() => handleDeleteList(detail.id)} sx={{ textTransform: 'none', borderRadius: 2, flex: { xs: '1 1 140px', md: '0 0 auto' } }}>Delete</Button>
+                </Stack>
+              </Stack>
+
+              {detail.status === 'PUBLISHED' ? <Alert severity="success" sx={{ py: 0.25, borderRadius: 2 }}>Published and protected: student moves and deletion are disabled. Unpublish to make changes.</Alert> : null}
+
+              <Box
+                sx={{
+                  display: 'grid',
+                  gridTemplateColumns: { xs: '1fr', sm: 'minmax(220px, 1fr) repeat(2, minmax(0, auto))', lg: 'minmax(280px, 1fr) repeat(2, max-content)' },
+                  gap: 1,
+                  alignItems: 'center',
+                }}
+              >
+                <TextField
+                  size="small"
+                  placeholder="Search rooms, room number, or class..."
+                  value={roomSearch}
+                  onChange={(e) => { setRoomSearch(e.target.value); setPage(0); }}
+                  slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> } }}
+                  sx={{ width: '100%', bgcolor: '#f8fafc' }}
+                />
+                {detail.status !== 'PUBLISHED' ? (
+                  <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={() => void openManualRoomDialog()} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, whiteSpace: 'nowrap', '&:hover': { bgcolor: '#001f5c' } }}>Add Room</Button>
+                ) : null}
+                <Button size="small" variant="outlined" startIcon={<ManageSearchOutlinedIcon />} onClick={() => void openMasterSearch()} sx={{ textTransform: 'none', borderRadius: 2, borderColor: '#c7d2fe', color: '#3730a3', bgcolor: '#eef2ff', whiteSpace: 'nowrap', '&:hover': { bgcolor: '#e0e7ff' } }}>Find Student</Button>
+              </Box>
+
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                <Button size="small" variant="outlined" startIcon={<AutorenewOutlinedIcon />} onClick={() => setRegenConfirm(true)} sx={{ textTransform: 'none', borderRadius: 2, flex: { xs: '1 1 calc(50% - 8px)', sm: '0 0 auto' } }}>Regenerate</Button>
+                <Button size="small" variant="outlined" startIcon={<PrintOutlinedIcon />} onClick={() => printRooms(rooms, true)} sx={{ textTransform: 'none', borderRadius: 2, flex: { xs: '1 1 calc(50% - 8px)', sm: '0 0 auto' } }}>Print</Button>
+                <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon />} onClick={() => void downloadRoomsPdf(rooms, true)} sx={{ textTransform: 'none', borderRadius: 2, flex: { xs: '1 1 calc(50% - 8px)', sm: '0 0 auto' } }}>Download PDF</Button>
+                <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon />} onClick={() => exportRoomsExcel(rooms, true)} sx={{ textTransform: 'none', borderRadius: 2, flex: { xs: '1 1 calc(50% - 8px)', sm: '0 0 auto' } }}>Export Excel</Button>
+              </Stack>
             </Stack>
           </Box>
           {detailLoading ? <Box sx={{ py: 4, display: 'grid', placeItems: 'center' }}><CircularProgress size={22} /></Box> : (
