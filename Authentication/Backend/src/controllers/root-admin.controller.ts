@@ -203,6 +203,10 @@ const userStatusSchema = z.object({
   }),
 });
 
+const userMfaSchema = z.object({
+  mfaEnabled: z.boolean(),
+});
+
 export class RootAdminController {
   async dashboard(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
@@ -555,6 +559,16 @@ export class RootAdminController {
     try {
       const { status } = userStatusSchema.parse(req.body);
       const data = await rootAdminService.updateUserStatus(routeParam(req.params.id), req.user!.sub, status);
+      res.json({ success: true, data });
+    } catch (e) {
+      next(e);
+    }
+  }
+
+  async updateUserMfa(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const { mfaEnabled } = userMfaSchema.parse(req.body);
+      const data = await rootAdminService.updateUserMfa(routeParam(req.params.id), req.user!.sub, mfaEnabled);
       res.json({ success: true, data });
     } catch (e) {
       next(e);

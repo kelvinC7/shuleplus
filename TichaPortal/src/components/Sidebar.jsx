@@ -24,6 +24,7 @@ import GridViewRoundedIcon from '@mui/icons-material/GridViewRounded';
 import BusinessOutlinedIcon from '@mui/icons-material/BusinessOutlined';
 import { useAuth } from '../context/AuthContext';
 import useChatUnread from '../hooks/useChatUnread';
+import { setFlash } from '../utils/flash';
 import { brand } from '../theme/theme';
 import { scrollSx } from '../theme/sx';
 
@@ -249,6 +250,7 @@ export default function Sidebar({ onClose }) {
   );
 
   const handleLogout = () => {
+    setFlash('You have been signed out.', 'success');
     logout?.();
     navigate('/login');
     onClose?.();

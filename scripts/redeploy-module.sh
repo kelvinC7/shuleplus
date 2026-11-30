@@ -1291,9 +1291,19 @@ EOF
           pm2 start "npx next start -H 0.0.0.0 -p $FPORT" --name "$PMFRONT" --interpreter none \
             --cwd "$FDIR" --update-env \
             --env NEXT_IGNORE_INCORRECT_LOCKFILE=true --env HOSTNAME=0.0.0.0 >> "$LOG" 2>&1
-          sleep 4
-          if ! pm2 describe "$PMFRONT" 2>/dev/null | grep -qE 'status\s+\|\s+online'; then
-            echo "  [frontend] ERROR: $PMFRONT failed to stay online (port conflict or bad .next). Last errors:" | tee -a "$LOG"
+          online=0
+          for i in $(seq 1 12); do
+            if pm2 describe "$PMFRONT" 2>/dev/null | grep -qE 'status\s+[│|]\s+online'; then
+              code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${FPORT}/" 2>/dev/null || echo 000)
+              if [ "$code" != "000" ] && [ "$code" != "502" ] && [ "$code" != "503" ]; then
+                online=1
+                break
+              fi
+            fi
+            sleep 3
+          done
+          if [ "$online" -ne 1 ]; then
+            echo "  [frontend] ERROR: $PMFRONT failed to become ready (port conflict or bad .next). Last errors:" | tee -a "$LOG"
             pm2 logs "$PMFRONT" --err --lines 35 --nostream | tee -a "$LOG" || true
             exit 1
           fi

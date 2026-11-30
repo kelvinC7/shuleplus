@@ -113,6 +113,11 @@ export const ACADEMIC_NAV: AcademicNavItem[] = [
       { label: 'Beginning', href: '/academic-performance?kind=beginning' },
       { label: 'Mid Term', href: '/academic-performance?kind=midterm' },
       { label: 'Term', href: '/academic-performance?kind=standard' },
+      { label: 'Performance Overview', href: '/performance-analysis' },
+      { label: 'Overall Proclamation', href: '/performance/proclamation' },
+      { label: 'Subject Achievement', href: '/performance/subject-achievement' },
+      { label: 'Subject Rankings', href: '/performance/subject-rankings' },
+      { label: 'Detailed Marks Analysis', href: '/performance/detailed-marks' },
     ],
   },
   {
@@ -121,17 +126,6 @@ export const ACADEMIC_NAV: AcademicNavItem[] = [
     children: [
       { label: 'Reports', href: '/nursery/reports' },
       { label: 'Nursery Settings', href: '/nursery/settings' },
-    ],
-  },
-  {
-    label: 'Academic Performance',
-    icon: 'analytics',
-    children: [
-      { label: 'Performance Overview', href: '/performance-analysis' },
-      { label: 'Overall Proclamation', href: '/performance/proclamation' },
-      { label: 'Subject Achievement', href: '/performance/subject-achievement' },
-      { label: 'Subject Rankings', href: '/performance/subject-rankings' },
-      { label: 'Detailed Marks Analysis', href: '/performance/detailed-marks' },
     ],
   },
   {
@@ -191,7 +185,7 @@ export function isAcademicNavGroupActive(label: string, pathname: string): boole
   return false;
 }
 
-export function isAcademicNavActive(pathname: string, href: string): boolean {
+export function isAcademicNavActive(pathname: string, href: string, search = ''): boolean {
   if (href === '/home') return pathname === '/home';
   if (href === '/academic-dashboard') return pathname.startsWith('/academic-dashboard');
   if (href === '/assessment-templates') return pathname.startsWith('/assessment-templates');
@@ -201,7 +195,12 @@ export function isAcademicNavActive(pathname: string, href: string): boolean {
   if (href === '/report-cards/v2' || href === '/report-cards') {
     return pathname.startsWith('/report-cards');
   }
-  if (href.startsWith('/academic-performance')) return pathname.startsWith('/academic-performance');
+  if (href.startsWith('/academic-performance')) {
+    if (!pathname.startsWith('/academic-performance')) return false;
+    const targetKind = new URLSearchParams(href.split('?')[1] ?? '').get('kind');
+    if (!targetKind) return true;
+    return new URLSearchParams(search).get('kind') === targetKind;
+  }
   if (href === '/report-analysis') return pathname.startsWith('/report-analysis');
   if (href === '/courses/catalog') return pathname.startsWith('/courses/catalog') || pathname === '/courses';
   if (href === '/courses/by-class') return pathname.startsWith('/courses/by-class');

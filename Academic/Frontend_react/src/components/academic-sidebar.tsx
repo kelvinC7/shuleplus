@@ -159,7 +159,7 @@ function SidebarContent({
   onLogout: () => void;
   onNavigate?: () => void;
 }) {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {};
     for (const item of ACADEMIC_NAV) {
@@ -238,7 +238,7 @@ function SidebarContent({
                   <Collapse in={expanded}>
                     <List disablePadding sx={{ pl: 1, mt: 0.5, display: 'flex', flexDirection: 'column', gap: 0.25 }}>
                       {item.children.map((child) => {
-                        const active = isAcademicNavActive(pathname, child.href);
+                        const active = isAcademicNavActive(pathname, child.href, search);
                         return (
                           <ListItemButton
                             key={child.href}

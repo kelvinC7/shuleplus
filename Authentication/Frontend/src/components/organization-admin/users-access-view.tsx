@@ -20,6 +20,8 @@ import {
   Play,
   Plus,
   Search,
+  ShieldCheck,
+  ShieldOff,
   Trash2,
   UserCheck,
   Users,
@@ -341,6 +343,26 @@ export function UsersAccessView() {
       const message =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ??
         'Failed to update status';
+      toast.error(message, 'Update failed');
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function toggleMfa(userId: string, mfaEnabled: boolean) {
+    setBusyUserId(userId);
+    try {
+      await orgAdminApi.updateMfa(userId, mfaEnabled);
+      toast.success(
+        mfaEnabled ? 'OTP verification enabled for this user.' : 'OTP verification disabled for this user.',
+        mfaEnabled ? 'Verification enabled' : 'Verification disabled',
+      );
+      setMenuUserId(null);
+      await reload();
+    } catch (err: unknown) {
+      const message =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ??
+        'Failed to update verification setting';
       toast.error(message, 'Update failed');
     } finally {
       setBusyUserId(null);
@@ -923,6 +945,7 @@ export function UsersAccessView() {
                     onDelete={() => setDeleteUser(row)}
                     onToggleMenu={() => setMenuUserId((id) => (id === row.id ? null : row.id))}
                     onChangeStatus={requestStatusChange}
+                    onToggleMfa={toggleMfa}
                   />
                 ))
               )}
@@ -954,6 +977,7 @@ export function UsersAccessView() {
                 onReset={() => setResetUser(row)}
                 onDelete={() => setDeleteUser(row)}
                 onChangeStatus={requestStatusChange}
+                onToggleMfa={toggleMfa}
               />
             ))
           )}
@@ -1059,6 +1083,7 @@ function UserTableRow({
   onDelete,
   onToggleMenu,
   onChangeStatus,
+  onToggleMfa,
 }: {
   row: OrgUser;
   selected: boolean;
@@ -1071,6 +1096,7 @@ function UserTableRow({
   onDelete: () => void;
   onToggleMenu: () => void;
   onChangeStatus: (userId: string, status: UserStatus) => void;
+  onToggleMfa: (userId: string, enabled: boolean) => void;
 }) {
   const isAdmin = row.roles.includes('organization_admin');
   const login = formatLoginParts(row.lastLoginAt);
@@ -1102,7 +1128,13 @@ function UserTableRow({
         </div>
       </td>
       <td className="px-3 py-3.5">
-        <StatusBadge status={row.status} />
+        <div className="flex flex-col items-start gap-1">
+          <StatusBadge status={row.status} />
+          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${row.mfaEnabled ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-slate-100 text-slate-500 ring-1 ring-slate-200'}`}>
+            {row.mfaEnabled ? <ShieldCheck className="size-3" /> : <ShieldOff className="size-3" />}
+            OTP {row.mfaEnabled ? 'On' : 'Off'}
+          </span>
+        </div>
       </td>
       <td className="px-3 py-3.5">
         <p className="text-sm font-medium text-navy">{row.department || '—'}</p>
@@ -1130,6 +1162,7 @@ function UserTableRow({
           onDelete={onDelete}
           onToggleMenu={onToggleMenu}
           onChangeStatus={onChangeStatus}
+          onToggleMfa={onToggleMfa}
         />
       </td>
     </tr>
@@ -1144,6 +1177,7 @@ function UserMobileCard({
   onReset,
   onDelete,
   onChangeStatus,
+  onToggleMfa,
 }: {
   row: OrgUser;
   busyUserId: string | null;
@@ -1152,6 +1186,7 @@ function UserMobileCard({
   onReset: () => void;
   onDelete: () => void;
   onChangeStatus: (userId: string, status: UserStatus) => void;
+  onToggleMfa: (userId: string, enabled: boolean) => void;
 }) {
   const isAdmin = row.roles.includes('organization_admin');
   const login = formatLoginParts(row.lastLoginAt);
@@ -1168,7 +1203,13 @@ function UserMobileCard({
               </p>
               <p className="truncate text-xs text-slate-500">{row.email}</p>
             </div>
-            <StatusBadge status={row.status} />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <StatusBadge status={row.status} />
+              <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${row.mfaEnabled ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-slate-100 text-slate-500 ring-1 ring-slate-200'}`}>
+                {row.mfaEnabled ? <ShieldCheck className="size-3" /> : <ShieldOff className="size-3" />}
+                OTP {row.mfaEnabled ? 'On' : 'Off'}
+              </span>
+            </div>
           </div>
           {row.employeeId ? (
             <span className="mt-2 inline-flex rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-500">
@@ -1241,6 +1282,19 @@ function UserMobileCard({
         >
           <KeyRound className="size-3.5" /> Reset
         </button>
+        <button
+          type="button"
+          disabled={busyUserId === row.id}
+          onClick={() => onToggleMfa(row.id, !row.mfaEnabled)}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold disabled:opacity-50 ${
+            row.mfaEnabled
+              ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+          }`}
+        >
+          {row.mfaEnabled ? <ShieldOff className="size-3.5" /> : <ShieldCheck className="size-3.5" />}
+          {row.mfaEnabled ? 'Disable OTP' : 'Enable OTP'}
+        </button>
         {isAdmin ? (
           <button
             type="button"
@@ -1266,6 +1320,7 @@ function UserActions({
   onDelete,
   onToggleMenu,
   onChangeStatus,
+  onToggleMfa,
 }: {
   row: OrgUser;
   isAdmin: boolean;
@@ -1277,6 +1332,7 @@ function UserActions({
   onDelete: () => void;
   onToggleMenu: () => void;
   onChangeStatus: (userId: string, status: UserStatus) => void;
+  onToggleMfa: (userId: string, enabled: boolean) => void;
 }) {
   const busy = busyUserId === row.id;
   return (
@@ -1344,6 +1400,20 @@ function UserActions({
             >
               <KeyRound className="size-4 text-slate-500" />
               Reset password
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm disabled:opacity-50 ${
+                row.mfaEnabled ? 'text-amber-700 hover:bg-amber-50' : 'text-emerald-700 hover:bg-emerald-50'
+              }`}
+              onClick={() => onToggleMfa(row.id, !row.mfaEnabled)}
+            >
+              {row.mfaEnabled ? <ShieldOff className="size-4" /> : <ShieldCheck className="size-4" />}
+              <span className="flex-1">{row.mfaEnabled ? 'Disable OTP verification' : 'Enable OTP verification'}</span>
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${row.mfaEnabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                {row.mfaEnabled ? 'On' : 'Off'}
+              </span>
             </button>
             <div className="my-1 border-t border-slate-100" />
             {row.status === 'ACTIVE' ? (

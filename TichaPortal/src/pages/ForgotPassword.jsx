@@ -20,6 +20,7 @@ import {
   iamRequestPasswordResetOtp,
   iamResetPasswordWithOtp,
 } from '../services/iamAuth';
+import { useTpToast } from '../components/TpToast';
 
 const fieldSx = {
   '& .MuiInputLabel-root': { color: 'rgba(255,255,255,0.65)' },
@@ -98,13 +99,15 @@ export default function ForgotPassword() {
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(false);
   const [resendLoading, setResendLoading] = useState(false);
+  const toast = useTpToast();
 
   const sendOtp = async (targetEmail) => {
     const data = await iamRequestPasswordResetOtp(targetEmail);
-    setInfo(
+    const message =
       data?.message ||
-        'If an account exists for that email, a verification code has been sent.'
-    );
+      'If an account exists for that email, a verification code has been sent.';
+    setInfo(message);
+    toast.info(message);
   };
 
   const handleSendCode = async (e) => {
@@ -116,7 +119,9 @@ export default function ForgotPassword() {
       await sendOtp(email);
       setStep('code');
     } catch (err) {
-      setError(extractErrorMessage(err));
+      const message = extractErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -128,7 +133,9 @@ export default function ForgotPassword() {
     try {
       await sendOtp(email);
     } catch (err) {
-      setError(extractErrorMessage(err));
+      const message = extractErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setResendLoading(false);
     }
@@ -138,7 +145,9 @@ export default function ForgotPassword() {
     e.preventDefault();
     setError(null);
     if (code.length !== 6) {
-      setError('Enter the 6-digit code from your email.');
+      const message = 'Enter the 6-digit code from your email.';
+      setError(message);
+      toast.error(message);
       return;
     }
     setInfo(null);
@@ -149,18 +158,23 @@ export default function ForgotPassword() {
     e.preventDefault();
     setError(null);
     if (password !== confirmPassword) {
-      setError('Passwords do not match.');
+      const message = 'Passwords do not match.';
+      setError(message);
+      toast.error(message);
       return;
     }
     setLoading(true);
     try {
       await iamResetPasswordWithOtp(email, code, password);
+      toast.success('Password reset. Sign in with your new password.');
       navigate('/login', {
         replace: true,
         state: { passwordReset: true },
       });
     } catch (err) {
-      setError(extractErrorMessage(err));
+      const message = extractErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }

@@ -34,9 +34,37 @@ type StudentRow = {
 
 function norm(s: string) { return s.trim().toLowerCase().replace(/[\s_\-\.]+/g, ' '); }
 
+/** Exact class key (stream-aware). Used to keep members of one class apart across rooms. */
+function classKeyOf(s: { classId?: string | null; className?: string | null }): string {
+  return norm(s.classId || s.className || '');
+}
+
 /** Common class-level key: parent class id if present, else raw class name (not the stream). */
 function classLevelKeyOf(s: { classLevel?: string | null; className?: string | null; classId?: string | null; parentClassId?: string | null }): string {
   return norm(s.classLevel || s.parentClassId || s.className || s.classId || '');
+}
+
+/**
+ * Derive the level (S1, S2, ...) from a class record. Schools store the level in
+ * different places: grade name, class name, or name + stream. This must not
+ * return the stream, otherwise S1A and S1B look like different levels.
+ */
+function deriveClassLevel(klass: any, student: any, className: string): string {
+  const raw = klass?.grade?.name
+    || klass?.grade?.label
+    || klass?.gradeName
+    || klass?.classLevel
+    || klass?.level
+    || student?.classLevel
+    || klass?.name
+    || className
+    || '';
+  let level = norm(String(raw));
+  const stream = norm(String(klass?.stream || ''));
+  if (stream && level.endsWith(` ${stream}`)) level = level.slice(0, -(stream.length + 1)).trim();
+  else if (stream && level.endsWith(stream) && level.length > stream.length) level = level.slice(0, -stream.length).trim();
+  const leadingLevel = level.match(/^([a-z]{0,3}\s?\d+[a-z]?)/i);
+  return leadingLevel ? leadingLevel[1].trim() : level;
 }
 
 function classLevelOfClass(c: any): string {
@@ -112,7 +140,7 @@ async function getAllActiveStudents(organizationId: string, opts?: { fresh?: boo
     const classId = classIdOf(s);
     const klass = s.enrollments?.[0]?.class ?? classInfo.get(classId) ?? {};
     const className = s.className || klass.label || [klass.name, klass.stream].filter(Boolean).join(' ').trim() || 'Unassigned';
-    const classLevel = norm(klass.name || klass.classLevel || klass.level || s.classLevel || klass.label || className);
+    const classLevel = deriveClassLevel(klass, s, className);
     return {
       id: String(s.id),
       studentCode: s.studentCode ?? null,
@@ -181,6 +209,60 @@ function interleaveAuto(studentsByClass: Map<string, StudentRow[]>, classOrder: 
   return out;
 }
 
+/**
+ * Build a mixing order that alternates exact classes and rotates across class
+ * levels. This prevents one room from collecting every stream of S1 while
+ * other rooms get S2/S3 students.
+ */
+function buildMixedOrder(students: StudentRow[], mixQuantity = 1): StudentRow[] {
+  const byClass = new Map<string, StudentRow[]>();
+  const classLevels = new Map<string, Set<string>>();
+  for (const s of students) {
+    const ck = classKeyOf(s);
+    if (!byClass.has(ck)) byClass.set(ck, []);
+    byClass.get(ck)!.push(s);
+    const lk = classLevelKeyOf(s) || 'unassigned';
+    if (!classLevels.has(lk)) classLevels.set(lk, new Set());
+    classLevels.get(lk)!.add(ck);
+  }
+  for (const list of byClass.values()) list.sort((a, b) => a.fullName.localeCompare(b.fullName));
+
+  const levels = [...classLevels.entries()].map(([level, keys]) => {
+    const classes = [...keys]
+      .map((key) => ({ key, list: byClass.get(key) || [] }))
+      .sort((a, b) => b.list.length - a.list.length || a.key.localeCompare(b.key));
+    const total = classes.reduce((n, c) => n + c.list.length, 0);
+    return { level, classes, total };
+  }).sort((a, b) => b.total - a.total || a.level.localeCompare(b.level));
+
+  // Rotate one class from each level at a time: S1A, S2A, S3A, ... S1B, S2B, ...
+  const classOrder: string[] = [];
+  let round = 0;
+  while (true) {
+    let added = false;
+    for (const level of levels) {
+      const cls = level.classes[round];
+      if (cls) { classOrder.push(cls.key); added = true; }
+    }
+    if (!added) break;
+    round += 1;
+  }
+
+  const queues = classOrder.map((key) => [...(byClass.get(key) || [])]);
+  const out: StudentRow[] = [];
+  const block = Math.max(1, Math.floor(mixQuantity) || 1);
+  let remaining = true;
+  while (remaining) {
+    remaining = false;
+    for (const queue of queues) {
+      if (!queue.length) continue;
+      out.push(...queue.splice(0, block));
+      remaining = true;
+    }
+  }
+  return out;
+}
+
 function fillRoomsSequentially(students: StudentRow[], rooms: Array<{ id: string; capacity: number }>) {
   const out: Array<StudentRow & { roomKey: string }> = [];
   let roomIndex = 0;
@@ -198,21 +280,22 @@ function fillRoomsSequentially(students: StudentRow[], rooms: Array<{ id: string
   return out;
 }
 
-/** Part-5: no room may contain two students from the same class level (streams of one level count as the same class). */
+/** No room may contain two students from the same exact class (stream). */
 function sameLevelConflictMessage(
   roomName: string,
   studentsInRoom: Array<{ classLevel?: string | null; className?: string | null; classId?: string | null; parentClassId?: string | null; studentName?: string; fullName?: string }>,
 ) {
   const seen = new Map<string, string>();
   for (const s of studentsInRoom) {
-    const key = classLevelKeyOf(s);
+    const key = classKeyOf(s);
     if (!key) continue;
     const who = s.studentName || s.fullName || '';
+    const label = s.className || key;
     if (seen.has(key)) {
       return `Room allocation not allowed. Room ${roomName} already has a student from class ${seen.get(key)}; ` +
-        `cannot also add ${who} (class ${key}). Students from the same class level (including different streams) must be in different rooms.`;
+        `cannot also add ${who} (class ${label}). Students from the same class must be in different rooms.`;
     }
-    seen.set(key, key);
+    seen.set(key, label);
   }
   return null;
 }
@@ -239,6 +322,7 @@ type AllocationCollisionReport = {
   unallocatedStudents: number;
   remainingSeats: number;
   largestClassLevel: { key: string; count: number };
+  largestClass: { key: string; name: string; count: number };
   collisions: Array<{
     studentId: string;
     studentName: string;
@@ -247,6 +331,7 @@ type AllocationCollisionReport = {
     classLevel: string;
     reason: string;
   }>;
+  classCounts: Array<{ classKey: string; className: string; count: number; roomsNeeded: number }>;
   classLevelCounts: Array<{ classLevel: string; count: number; roomsNeeded: number }>;
   roomOccupancy: Array<{
     roomKey: string;
@@ -275,9 +360,22 @@ function buildRoomState(rooms: AllocationRoomDef[]) {
     roomName: r.roomName || r.id,
     capacity: r.capacity,
     count: 0,
+    /** Exact class keys already present in this room. */
     levels: new Set<string>(),
+    /** How many students from each class level are in this room (for level balancing). */
+    levelCounts: new Map<string, number>(),
     studentIds: new Set<string>(),
   }));
+}
+
+type RoomState = ReturnType<typeof buildRoomState>[number];
+
+function addToRoomState(room: RoomState, student: { id: string; classId?: string | null; className?: string | null; classLevel?: string | null; parentClassId?: string | null }) {
+  room.count += 1;
+  room.studentIds.add(student.id);
+  room.levels.add(classKeyOf(student));
+  const levelKey = classLevelKeyOf(student) || 'unassigned';
+  room.levelCounts.set(levelKey, (room.levelCounts.get(levelKey) || 0) + 1);
 }
 
 function studentOrderByStrategy(students: StudentRow[], byLevel: Map<string, StudentRow[]>, strategy: number): StudentRow[] {
@@ -322,6 +420,7 @@ function tryStrictAllocation(
   students: StudentRow[],
   rooms: AllocationRoomDef[],
   strategy: number,
+  preferredOrder?: StudentRow[],
 ): { ok: true; assigned: AllocatedStudent[] } | { ok: false; assigned: AllocatedStudent[]; unallocated: StudentRow[] } {
   const byLevel = new Map<string, StudentRow[]>();
   for (const s of students) {
@@ -329,29 +428,31 @@ function tryStrictAllocation(
     if (!byLevel.has(k)) byLevel.set(k, []);
     byLevel.get(k)!.push(s);
   }
-  const ordered = studentOrderByStrategy(students, byLevel, strategy);
+  const ordered = preferredOrder ? [...preferredOrder] : studentOrderByStrategy(students, byLevel, strategy);
   const roomState = buildRoomState(rooms);
   const assigned: AllocatedStudent[] = [];
   const unallocated: StudentRow[] = [];
 
   for (const s of ordered) {
-    const key = classLevelKeyOf(s);
+    const conflictKey = classKeyOf(s);
+    const levelKey = classLevelKeyOf(s) || 'unassigned';
     const eligible = roomState
-      .filter((r) => r.count < r.capacity && !r.levels.has(key))
+      .filter((r) => r.count < r.capacity && !r.levels.has(conflictKey))
       .sort((a, b) => {
-        // prefer room with more remaining slots for other constrained levels, but also keep balanced
+        // Prefer rooms with fewer students from this level so one room never
+        // collects every stream of S1 while other rooms get other levels.
+        const aLevel = a.levelCounts.get(levelKey) || 0;
+        const bLevel = b.levelCounts.get(levelKey) || 0;
         const aRemain = a.capacity - a.count;
         const bRemain = b.capacity - b.count;
-        return a.count - b.count || bRemain - aRemain || a.id.localeCompare(b.id);
+        return aLevel - bLevel || a.count - b.count || bRemain - aRemain || a.id.localeCompare(b.id);
       });
     if (!eligible.length) {
       unallocated.push(s);
       continue;
     }
     const room = eligible[0];
-    room.count += 1;
-    room.levels.add(key);
-    room.studentIds.add(s.id);
+    addToRoomState(room, s);
     assigned.push({ ...s, roomKey: room.id, isException: false });
   }
 
@@ -362,46 +463,71 @@ function tryStrictAllocation(
 function tryStrictAllocationWithRepair(
   students: StudentRow[],
   rooms: AllocationRoomDef[],
+  preferredOrder?: StudentRow[],
 ): { ok: true; assigned: AllocatedStudent[] } | { ok: false; bestAssigned: AllocatedStudent[]; bestUnallocated: StudentRow[] } {
   let bestAssigned: AllocatedStudent[] = [];
   let bestUnallocated: StudentRow[] = [...students];
-  const strategies = [0, 1, 2, 3, 4, 5, 6, 7, 8];
-  for (const strategy of strategies) {
-    const result = tryStrictAllocation(students, rooms, strategy);
-    if (result.ok) return result;
+
+  const consider = (result: ReturnType<typeof tryStrictAllocation>) => {
+    if (result.ok) return true;
     if (result.unallocated.length < bestUnallocated.length) {
       bestAssigned = result.assigned;
       bestUnallocated = result.unallocated;
     }
+    return false;
+  };
+
+  // Prefer the intelligent mixing order, but never give up if a different
+  // order can place more students. This is the Auto-Fix safety net.
+  if (preferredOrder) {
+    const mixed = tryStrictAllocation(students, rooms, 0, preferredOrder);
+    if (mixed.ok) return mixed;
+    consider(mixed);
   }
-  // randomized repair attempts: try to place unallocated by swapping/moving
-  for (let attempt = 0; attempt < 30 && bestUnallocated.length > 0; attempt++) {
-    const shuffled = [...students].sort((a, b) => {
+  for (let strategy = 0; strategy < 9; strategy++) {
+    const result = tryStrictAllocation(students, rooms, strategy);
+    if (result.ok) return result;
+    consider(result);
+  }
+
+  // Randomized repair attempts: re-order by moving previously unallocated
+  // students earlier, with varied tie-breaking between attempts.
+  const unallocatedIds = new Set(bestUnallocated.map((s) => s.id));
+  for (let attempt = 0; attempt < 40 && bestUnallocated.length > 0; attempt++) {
+    const base = preferredOrder ? [...preferredOrder] : [...students];
+    const shuffled = base.sort((a, b) => {
+      const aUn = unallocatedIds.has(a.id) ? 0 : 1;
+      const bUn = unallocatedIds.has(b.id) ? 0 : 1;
+      if (aUn !== bUn) return aUn - bUn;
       const ka = classLevelKeyOf(a);
       const kb = classLevelKeyOf(b);
       if (ka === kb) return a.fullName.localeCompare(b.fullName);
-      return (attempt * 17 + ka.length * 13 + kb.length) % 2 === 0 ? -1 : 1;
+      return ((attempt * 17 + ka.length * 13 + kb.length) % 2 === 0 ? -1 : 1);
     });
-    // bias by putting previously unallocated first
-    const unallocatedIds = new Set(bestUnallocated.map((s) => s.id));
-    shuffled.sort((a, b) => Number(unallocatedIds.has(b.id)) - Number(unallocatedIds.has(a.id)));
     const roomState = buildRoomState(rooms);
     const assigned: AllocatedStudent[] = [];
     const unallocated: StudentRow[] = [];
     for (const s of shuffled) {
-      const key = classLevelKeyOf(s);
+      const conflictKey = classKeyOf(s);
+      const levelKey = classLevelKeyOf(s) || 'unassigned';
       const eligible = roomState
-        .filter((r) => r.count < r.capacity && !r.levels.has(key))
-        .sort((a, b) => a.count - b.count || (b.capacity - b.count) - (a.capacity - a.count) || a.id.localeCompare(b.id));
+        .filter((r) => r.count < r.capacity && !r.levels.has(conflictKey))
+        .sort((a, b) => {
+          const aLevel = a.levelCounts.get(levelKey) || 0;
+          const bLevel = b.levelCounts.get(levelKey) || 0;
+          return aLevel - bLevel || a.count - b.count || (b.capacity - b.count) - (a.capacity - a.count) || a.id.localeCompare(b.id);
+        });
       if (!eligible.length) { unallocated.push(s); continue; }
-      const room = eligible[(attempt + assigned.length) % eligible.length];
-      room.count += 1; room.levels.add(key); room.studentIds.add(s.id);
+      const room = eligible[0];
+      addToRoomState(room, s);
       assigned.push({ ...s, roomKey: room.id, isException: false });
     }
     if (unallocated.length === 0) return { ok: true, assigned };
     if (unallocated.length < bestUnallocated.length) {
       bestAssigned = assigned;
       bestUnallocated = unallocated;
+      unallocatedIds.clear();
+      for (const s of bestUnallocated) unallocatedIds.add(s.id);
     }
   }
   return { ok: false, bestAssigned, bestUnallocated };
@@ -410,8 +536,9 @@ function tryStrictAllocationWithRepair(
 function allocateWithMinimalExceptions(
   students: StudentRow[],
   rooms: AllocationRoomDef[],
+  preferredOrder?: StudentRow[],
 ): { assigned: AllocatedStudent[]; exceptionCount: number; exceptionStudents: AllocatedStudent[] } {
-  const strict = tryStrictAllocationWithRepair(students, rooms);
+  const strict = tryStrictAllocationWithRepair(students, rooms, preferredOrder);
   if (strict.ok) return { assigned: strict.assigned, exceptionCount: 0, exceptionStudents: [] };
 
   // Start from best strict partial allocation, then place remaining with exceptions.
@@ -421,27 +548,34 @@ function allocateWithMinimalExceptions(
   for (const a of strict.bestAssigned) {
     const room = roomState.find((r) => r.id === a.roomKey);
     if (!room) continue;
-    room.count += 1;
-    room.levels.add(classLevelKeyOf(a));
-    room.studentIds.add(a.id);
+    addToRoomState(room, a);
     assigned.push({ ...a, isException: false });
     assignedIds.add(a.id);
   }
-  const remaining = students.filter((s) => !assignedIds.has(s.id));
+  const remaining = (preferredOrder || students).filter((s) => !assignedIds.has(s.id));
   const exceptionStudents: AllocatedStudent[] = [];
   for (const s of remaining) {
-    const key = classLevelKeyOf(s);
-    // Prefer strict room even now (in case state changed), else any room with capacity, prefer one with fewest same-level conflicts.
-    const strictEligible = roomState.filter((r) => r.count < r.capacity && !r.levels.has(key)).sort((a, b) => a.count - b.count);
+    const conflictKey = classKeyOf(s);
+    const levelKey = classLevelKeyOf(s) || 'unassigned';
+    // Prefer a room with no same-class student, then one with the fewest same-level students.
+    const strictEligible = roomState
+      .filter((r) => r.count < r.capacity && !r.levels.has(conflictKey))
+      .sort((a, b) => {
+        const aLevel = a.levelCounts.get(levelKey) || 0;
+        const bLevel = b.levelCounts.get(levelKey) || 0;
+        return aLevel - bLevel || a.count - b.count || a.id.localeCompare(b.id);
+      });
     let room = strictEligible[0];
     let isException = false;
     if (!room) {
       const capEligible = roomState
         .filter((r) => r.count < r.capacity)
         .sort((a, b) => {
-          const aConflict = a.levels.has(key) ? 1 : 0;
-          const bConflict = b.levels.has(key) ? 1 : 0;
-          return aConflict - bConflict || a.count - b.count || a.id.localeCompare(b.id);
+          const aConflict = a.levels.has(conflictKey) ? 1 : 0;
+          const bConflict = b.levels.has(conflictKey) ? 1 : 0;
+          const aLevel = a.levelCounts.get(levelKey) || 0;
+          const bLevel = b.levelCounts.get(levelKey) || 0;
+          return aConflict - bConflict || aLevel - bLevel || a.count - b.count || a.id.localeCompare(b.id);
         });
       room = capEligible[0];
       isException = true;
@@ -449,9 +583,7 @@ function allocateWithMinimalExceptions(
     if (!room) {
       throw new AppError(400, 'Not enough room capacity to allocate all students even with exceptions.');
     }
-    room.count += 1;
-    room.levels.add(key);
-    room.studentIds.add(s.id);
+    addToRoomState(room, s);
     const row: AllocatedStudent = { ...s, roomKey: room.id, isException };
     assigned.push(row);
     if (isException) exceptionStudents.push(row);
@@ -463,24 +595,38 @@ function buildAllocationCollisionReport(
   students: StudentRow[],
   rooms: AllocationRoomDef[],
   strictResult: { bestAssigned: AllocatedStudent[]; bestUnallocated: StudentRow[] },
+  preferredOrder?: StudentRow[],
 ): AllocationCollisionReport {
   const byLevel = new Map<string, StudentRow[]>();
+  const byClass = new Map<string, StudentRow[]>();
   for (const s of students) {
-    const k = classLevelKeyOf(s);
-    if (!byLevel.has(k)) byLevel.set(k, []);
-    byLevel.get(k)!.push(s);
+    const levelKey = classLevelKeyOf(s);
+    if (!byLevel.has(levelKey)) byLevel.set(levelKey, []);
+    byLevel.get(levelKey)!.push(s);
+    const classKey = classKeyOf(s);
+    if (!byClass.has(classKey)) byClass.set(classKey, []);
+    byClass.get(classKey)!.push(s);
   }
   const classLevelCounts = [...byLevel.entries()]
     .map(([classLevel, arr]) => ({ classLevel, count: arr.length, roomsNeeded: arr.length }))
     .sort((a, b) => b.count - a.count || a.classLevel.localeCompare(b.classLevel));
+  const classCounts = [...byClass.entries()]
+    .map(([classKey, arr]) => ({
+      classKey,
+      className: arr[0]?.className || classKey,
+      count: arr.length,
+      roomsNeeded: arr.length,
+    }))
+    .sort((a, b) => b.count - a.count || a.className.localeCompare(b.className));
   const largest = classLevelCounts[0] || { classLevel: '-', count: 0, roomsNeeded: 0 };
+  const largestClass = classCounts[0] || { classKey: '-', className: '-', count: 0, roomsNeeded: 0 };
   const totalCapacity = rooms.reduce((n, r) => n + r.capacity, 0);
   const remainingSeats = Math.max(0, totalCapacity - students.length);
 
   const roomState = buildRoomState(rooms);
   for (const a of strictResult.bestAssigned) {
     const r = roomState.find((x) => x.id === a.roomKey);
-    if (r) { r.count += 1; r.levels.add(classLevelKeyOf(a)); }
+    if (r) addToRoomState(r, a);
   }
   const roomOccupancy = roomState.map((r) => ({
     roomKey: r.id,
@@ -491,7 +637,7 @@ function buildAllocationCollisionReport(
     classLevels: [...r.levels].sort(),
   }));
 
-  const exceptionPreviewPlan = allocateWithMinimalExceptions(students, rooms);
+  const exceptionPreviewPlan = allocateWithMinimalExceptions(students, rooms, preferredOrder);
   const exceptionPreview = exceptionPreviewPlan.exceptionStudents.map((s) => {
     const room = rooms.find((r) => r.id === s.roomKey);
     return {
@@ -505,14 +651,16 @@ function buildAllocationCollisionReport(
   });
 
   const suggestions: string[] = [];
-  if (largest.count > rooms.length) {
-    suggestions.push(`Largest class level ${largest.classLevel.toUpperCase()} has ${largest.count} students but only ${rooms.length} rooms are selected. Strict separation is mathematically impossible without more rooms.`);
+  if (largestClass.count > rooms.length) {
+    suggestions.push(`Largest class ${largestClass.className} has ${largestClass.count} students but only ${rooms.length} rooms are selected. Strict separation is mathematically impossible without more rooms or allowing the remaining students as exceptions.`);
+  } else if (largest.count > rooms.length) {
+    suggestions.push(`Largest class level ${largest.classLevel.toUpperCase()} has ${largest.count} students but only ${rooms.length} rooms are selected.`);
   }
   if (totalCapacity < students.length) {
     suggestions.push(`Add ${students.length - totalCapacity} more seat(s) or additional rooms. Total capacity is ${totalCapacity} for ${students.length} students.`);
   }
   if (!suggestions.length) {
-    suggestions.push('Try adding more rooms, increasing room capacities, or allowing remaining same-class students as a confirmed exception.');
+    suggestions.push('Try Intelligent Auto-Fix, add more rooms/capacity, or allow only the remaining same-class students as a confirmed exception.');
   }
 
   const collisions = strictResult.bestUnallocated.map((s) => ({
@@ -521,12 +669,12 @@ function buildAllocationCollisionReport(
     studentCode: s.studentCode ?? null,
     className: s.className,
     classLevel: classLevelKeyOf(s),
-    reason: `No available room can take ${s.fullName} (${s.className}) without putting two students of class level ${classLevelKeyOf(s).toUpperCase()} together.`,
+    reason: `No available room can take ${s.fullName} (${s.className}) without putting two students of the same class together.`,
   }));
 
   const canResolveWithExceptions = totalCapacity >= students.length;
   const message = canResolveWithExceptions
-    ? `Strict allocation could not place ${collisions.length} student(s). Intelligent auto-fix tried multiple strategies. You can review and allow only the unavoidable remaining same-class students to share a room.`
+    ? `Strict mixing could not place ${collisions.length} student(s) without putting two students of the same class in one room. Use Intelligent Auto-Fix to try other arrangements, or allow only these remaining students as a confirmed exception.`
     : `Not enough examination room capacity. Need ${students.length} seats but only ${totalCapacity} available.`;
 
   return {
@@ -538,7 +686,9 @@ function buildAllocationCollisionReport(
     unallocatedStudents: strictResult.bestUnallocated.length,
     remainingSeats,
     largestClassLevel: { key: largest.classLevel, count: largest.count },
+    largestClass: { key: largestClass.classKey, name: largestClass.className, count: largestClass.count },
     collisions,
+    classCounts,
     classLevelCounts,
     roomOccupancy,
     canResolveWithExceptions,
@@ -921,7 +1071,13 @@ export class ExaminationListService {
     const roomDefs = roomsInput.map((r, i) => ({ id: roomKeys[i], capacity: r.capacity, roomName: r.roomName }));
 
     const allParticipants = [...studentsByClass.values()].flatMap((l) => l);
-    const strictResult = tryStrictAllocationWithRepair(allParticipants, roomDefs);
+    // Intelligent mixing: build a class-level round-robin order so consecutive
+    // students come from different classes/streams. Rooms are then filled in
+    // that order, which prevents one room from collecting all S1 streams.
+    const preferredOrder = body.distributionMethod === 'MIX_CLASSES'
+      ? buildMixedOrder(allParticipants, body.mixQuantity && body.mixQuantity > 0 ? body.mixQuantity : 1)
+      : undefined;
+    const strictResult = tryStrictAllocationWithRepair(allParticipants, roomDefs, preferredOrder);
 
     let assigned: AllocatedStudent[] = [];
     let exceptionCount = 0;
@@ -931,7 +1087,7 @@ export class ExaminationListService {
     if (strictResult.ok) {
       assigned = strictResult.assigned;
     } else if (body.allowSameClassExceptions) {
-      const ex = allocateWithMinimalExceptions(allParticipants, roomDefs);
+      const ex = allocateWithMinimalExceptions(allParticipants, roomDefs, preferredOrder);
       assigned = ex.assigned;
       exceptionCount = ex.exceptionCount;
       exceptionStudents = ex.exceptionStudents;
@@ -948,7 +1104,7 @@ export class ExaminationListService {
         })),
       };
     } else {
-      const report = buildAllocationCollisionReport(allParticipants, roomDefs, strictResult);
+      const report = buildAllocationCollisionReport(allParticipants, roomDefs, strictResult, preferredOrder);
       const err: any = new AppError(409, report.message);
       err.details = { collisionReport: report };
       throw err;
@@ -1181,11 +1337,11 @@ export class ExaminationListService {
     const conflict = sameLevelConflictMessage(room.roomName, studentsForCheck);
     if (conflict && !body.allowSameClassException) throw new AppError(409, conflict);
 
-    const levelSeen = new Set(room.allocations.map((a) => String((a as any).classLevel || '').trim().toLowerCase()).filter(Boolean));
+    const classSeen = new Set(room.allocations.map((a) => classKeyOf({ classId: a.classId, className: a.className })).filter(Boolean));
     const data = selected.map((student) => {
-      const level = String(student.classLevel ?? classLevelKeyOf(student) ?? '').trim().toLowerCase();
-      const isException = !!conflict && !!body.allowSameClassException && !!level && levelSeen.has(level);
-      if (level) levelSeen.add(level);
+      const classKey = classKeyOf({ classId: student.classId, className: student.className });
+      const isException = !!conflict && !!body.allowSameClassException && !!classKey && classSeen.has(classKey);
+      if (classKey) classSeen.add(classKey);
       return {
         listId: id,
         roomId: room.id,

@@ -139,6 +139,20 @@ export async function iamLogin(identifier, password, rememberMe = false) {
   return data.data;
 }
 
+export async function iamVerifyMfa(mfaSessionToken, code, method = 'email_otp') {
+  const { data } = await axios.post(`${IAM_API_URL}/auth/mfa/verify`, {
+    mfaSessionToken,
+    code: String(code || '').trim(),
+    method,
+  });
+  return data.data;
+}
+
+export async function iamResendMfaOtp(mfaSessionToken) {
+  const { data } = await axios.post(`${IAM_API_URL}/auth/mfa/resend-otp`, { mfaSessionToken });
+  return data;
+}
+
 export async function iamRefresh(refreshToken) {
   const { data } = await axios.post(`${IAM_API_URL}/auth/refresh`, { refreshToken });
   return data.data;

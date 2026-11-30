@@ -114,18 +114,36 @@ export default function OrganizationAdminDashboard() {
 
   const loadModules = useCallback(async () => {
     setError('');
+    setLoading(true);
     try {
       const res = await api.get('/iam/me/modules');
-      setModules(res.data.data);
+      setModules(res.data?.data ?? []);
     } catch (err: unknown) {
+      const e = err as {
+        code?: string;
+        message?: string;
+        config?: { baseURL?: string; url?: string };
+        response?: { status?: number };
+      };
+      const target = `${e.config?.baseURL ?? ''}${e.config?.url ?? ''}`;
       const offline =
-        (err as { code?: string; message?: string })?.code === 'ERR_NETWORK' ||
-        (err as { message?: string })?.message?.includes('Network Error');
-      setError(
-        offline
-          ? 'Could not reach the IAM API. Start Authentication Backend on port 3001, then refresh.'
-          : 'Could not load your assigned modules.'
-      );
+        e.code === 'ERR_NETWORK' ||
+        e.code === 'ECONNABORTED' ||
+        Boolean(e.message?.includes('Network Error'));
+
+      if (offline) {
+        setError(
+          `Could not reach the IAM API${target ? ` at ${target}` : ''}. The browser could not connect to the Authentication backend — check the API URL, network and CORS, then retry.`
+        );
+      } else if (e.response?.status === 403) {
+        setError('Your account does not have access to modules for this organization.');
+      } else if (e.response?.status === 401) {
+        setError('Your session expired. Sign in again to load your modules.');
+      } else if (e.response?.status) {
+        setError(`Could not load your assigned modules (HTTP ${e.response.status}). Please retry.`);
+      } else {
+        setError('Could not load your assigned modules. Please retry.');
+      }
     } finally {
       setLoading(false);
     }
@@ -190,8 +208,15 @@ export default function OrganizationAdminDashboard() {
         <h2 className="text-sm font-semibold text-navy sm:text-base">Applications</h2>
 
         {error && (
-          <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2.5 text-sm text-danger">
-            {error}
+          <div className="flex flex-col gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2.5 text-sm text-danger sm:flex-row sm:items-center sm:justify-between">
+            <span className="min-w-0 break-words">{error}</span>
+            <button
+              type="button"
+              onClick={() => void loadModules()}
+              className="shrink-0 self-start rounded-md border border-danger/40 px-3 py-1 text-xs font-semibold text-danger transition hover:bg-danger/10 sm:self-auto"
+            >
+              Retry
+            </button>
           </div>
         )}
 

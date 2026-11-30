@@ -475,6 +475,38 @@ export class OrganizationAdminService {
     return { id: updated.id, status: updated.status };
   }
 
+  async updateUserMfa(
+    actorId: string,
+    organizationId: string,
+    userId: string,
+    mfaEnabled: boolean
+  ) {
+    const user = await prisma.user.findFirst({
+      where: { id: userId, organizationId },
+      select: { id: true, mfaEnabled: true },
+    });
+    if (!user) throw new AppError(404, 'User not found in your organization');
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: { mfaEnabled },
+      select: { id: true, mfaEnabled: true },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        organizationId,
+        userId: actorId,
+        action: AuditAction.USER_UPDATED,
+        resource: 'user_mfa',
+        resourceId: userId,
+        metadata: { mfaEnabled, previousMfaEnabled: user.mfaEnabled },
+      },
+    });
+
+    return updated;
+  }
+
   async listDepartments(organizationId: string) {
     return fetchHrDepartments(organizationId);
   }

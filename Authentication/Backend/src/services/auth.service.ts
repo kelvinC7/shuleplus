@@ -258,28 +258,8 @@ export class AuthService {
       throw new AppError(401, 'Invalid email or password');
     }
 
-    if (user.mfaEnabled && user.mfaSecret?.isVerified) {
-      const mfaSessionToken = await mfaService.createMfaSession({
-        userId: user.id,
-        ipAddress: input.ipAddress,
-        userAgent: input.userAgent,
-        rememberMe: input.rememberMe,
-      });
-      const otpResult = await mfaService.sendEmailOtp(user.id, user.email);
-      return {
-        requiresMfa: true,
-        mfaSessionToken,
-        userId: user.id,
-        methods: ['email_otp', 'authenticator'],
-        authenticatorEnabled: true,
-        otpDelivery: {
-          email: otpResult.emailSent,
-          sms: otpResult.smsSent,
-          phoneMasked: otpResult.phoneMasked,
-        },
-        deliveryMessage: otpResult.message,
-        devOtpHint: otpResult.devMode ? otpResult.message : undefined,
-      };
+    if (user.mfaEnabled) {
+      return this.beginEmailOtpLoginChallenge(user, input);
     }
 
     if (isPlatformAdmin) {

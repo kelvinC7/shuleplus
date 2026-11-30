@@ -60,6 +60,10 @@ const statusSchema = z.object({
   status: z.nativeEnum(UserStatus),
 });
 
+const mfaSchema = z.object({
+  mfaEnabled: z.boolean(),
+});
+
 const resetPasswordSchema = z.object({
   password: z.string().min(12).optional(),
   sendEmail: z.boolean().optional(),
@@ -270,6 +274,21 @@ export class OrganizationAdminController {
         req.user!.organizationId,
         String(req.params.userId),
         body.status
+      );
+      res.json({ success: true, data });
+    } catch (e) {
+      next(e);
+    }
+  }
+
+  async updateUserMfa(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const body = mfaSchema.parse(req.body);
+      const data = await organizationAdminService.updateUserMfa(
+        req.user!.sub,
+        req.user!.organizationId,
+        String(req.params.userId),
+        body.mfaEnabled
       );
       res.json({ success: true, data });
     } catch (e) {

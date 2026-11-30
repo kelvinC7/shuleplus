@@ -3,6 +3,8 @@ import { isLiteSchoolTeacher } from '../utils/liteTeacherAccess';
 import {
   iamLogin,
   iamLogout,
+  iamVerifyMfa,
+  iamResendMfaOtp,
   restoreIamSession,
   mapIamUserToTeacher,
   canUseTeacherPortal,
@@ -84,9 +86,17 @@ export const AuthProvider = ({ children }) => {
       if (result?.requiresMfa) {
         return {
           success: false,
-          message:
-            result.deliveryMessage ||
-            'This account requires verification. Complete sign-in from the main Shule+ login, then open Teacher Portal.',
+          requiresMfa: true,
+          challenge: {
+            mfaSessionToken: result.mfaSessionToken,
+            methods: result.methods ?? ['email_otp'],
+            authenticatorEnabled: !!result.authenticatorEnabled,
+            deliveryMessage: result.deliveryMessage || 'Enter the verification code sent to your email.',
+            otpDelivery: result.otpDelivery ?? null,
+            devOtpHint: result.devOtpHint ?? null,
+          },
+          rememberMe: !!rememberMe,
+          identifier: String(identifier || '').trim(),
         };
       }
 
@@ -132,6 +142,82 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const completeMfa = async (
+    challenge,
+    code,
+    { rememberMe = false, identifier = '', method = 'email_otp' } = {}
+  ) => {
+    try {
+      const result = await iamVerifyMfa(challenge.mfaSessionToken, code, method);
+
+      if (result?.requiresSecondOtp) {
+        return {
+          success: false,
+          requiresMfa: true,
+          challenge: {
+            ...challenge,
+            mfaSessionToken: result.mfaSessionToken || challenge.mfaSessionToken,
+            deliveryMessage: result.deliveryMessage || 'Enter the second verification code.',
+            otpDelivery: result.otpDelivery ?? challenge.otpDelivery ?? null,
+            devOtpHint: result.devOtpHint ?? null,
+            step: 2,
+          },
+        };
+      }
+
+      if (!result?.accessToken || !result?.user) {
+        return { success: false, message: 'Verification failed. Please try again.' };
+      }
+
+      if (!canUseTeacherPortal(result.user)) {
+        return {
+          success: false,
+          message:
+            'This portal is for teachers. Use the main Shule+ login for your role, or ask an admin to assign Teacher Portal.',
+        };
+      }
+
+      const mapped = mapIamUserToTeacher(result.user);
+      storeSession({
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        teacher: mapped,
+      });
+
+      if (rememberMe) {
+        localStorage.setItem(
+          STAFF_LOGIN_PREFS_KEY,
+          JSON.stringify({ remember: true, identifier: String(identifier || '').trim() })
+        );
+      } else {
+        localStorage.removeItem(STAFF_LOGIN_PREFS_KEY);
+      }
+
+      localStorage.setItem('teacher_logged_in', 'true');
+      setTeacher(mapped);
+      await hydratePortal();
+      return { success: true, isLiteSchool: isLiteSchoolTeacher(mapped) };
+    } catch (err) {
+      const body = err.response?.data;
+      const message = body?.message || 'Invalid or expired verification code. Please try again.';
+      return { success: false, message };
+    }
+  };
+
+  const resendMfaOtp = async (mfaSessionToken) => {
+    try {
+      const data = await iamResendMfaOtp(mfaSessionToken);
+      return {
+        success: true,
+        message: data?.message || 'A new code was sent to your email.',
+        otpDelivery: data?.otpDelivery ?? null,
+      };
+    } catch (err) {
+      const body = err.response?.data;
+      return { success: false, message: body?.message || 'Could not resend code. Please try again.' };
+    }
+  };
+
   const logout = async () => {
     try {
       await iamLogout(getAccessToken());
@@ -166,7 +252,20 @@ export const AuthProvider = ({ children }) => {
   const isLiteSchool = useMemo(() => isLiteSchoolTeacher(teacher), [teacher]);
 
   return (
-    <AuthContext.Provider value={{ teacher, portal, loading, login, logout, isLiteSchool, refreshTeacher, updateTeacher }}>
+    <AuthContext.Provider
+      value={{
+        teacher,
+        portal,
+        loading,
+        login,
+        completeMfa,
+        resendMfaOtp,
+        logout,
+        isLiteSchool,
+        refreshTeacher,
+        updateTeacher,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

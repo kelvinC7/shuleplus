@@ -212,5 +212,8 @@ router.post('/users/:id/suspend', (req, res, next) =>
 router.patch('/users/:id/status', (req, res, next) =>
   rootAdminController.updateUserStatus(req, res, next)
 );
+router.patch('/users/:id/mfa', (req, res, next) =>
+  rootAdminController.updateUserMfa(req, res, next)
+);
 
 export default router;

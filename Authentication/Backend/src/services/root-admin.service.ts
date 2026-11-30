@@ -965,6 +965,32 @@ export class RootAdminService {
     return user;
   }
 
+  async updateUserMfa(userId: string, actorId: string, mfaEnabled: boolean) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, mfaEnabled: true },
+    });
+    if (!user) throw new AppError(404, 'User not found');
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: { mfaEnabled },
+      select: { id: true, mfaEnabled: true },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        action: AuditAction.USER_UPDATED,
+        resource: 'user_mfa',
+        resourceId: userId,
+        metadata: { mfaEnabled, previousMfaEnabled: user.mfaEnabled },
+      },
+    });
+
+    return updated;
+  }
+
   async listSuperAdmins() {
     return this.listPlatformAdmins();
   }

@@ -1478,13 +1478,13 @@ export default function ExaminationListsPage() {
               {wizardStep === 2 && (
                 <Paper elevation={0} sx={{ p: 2.5, border: '1px solid #e2e8f0', borderRadius: 2 }}>
                   <Typography sx={{ fontWeight: 700, color: NAVY, mb: 0.5 }}>Student Distribution Method</Typography>
-                  <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mb: 2 }}>Choose how students from participating classes are distributed across selected rooms.</Typography>
+                  <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mb: 2 }}>Choose how students from participating classes are distributed across selected rooms. Students from the same class are never placed in the same room unless you confirm an exception later.</Typography>
                   <RadioGroup value={distribution} onChange={(e) => setDistribution(e.target.value as ExaminationDistributionMethod)}>
                     <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderColor: distribution === 'KEEP_CLASS' ? NAVY : '#e2e8f0' }}>
-                      <FormControlLabel value="KEEP_CLASS" control={<Radio />} label={<Box><Typography sx={{ fontWeight: 700 }}>Keep students in their original classes</Typography><Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Allocate class members together. If a class exceeds room capacity, it is split across rooms. Mixing is avoided unless necessary.</Typography></Box>} />
+                      <FormControlLabel value="KEEP_CLASS" control={<Radio />} label={<Box><Typography sx={{ fontWeight: 700 }}>Class-balanced (sequential)</Typography><Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Fill rooms class by class while still keeping each class spread across rooms. Best when classes are small and you want a predictable order.</Typography></Box>} />
                     </Paper>
                     <Paper variant="outlined" sx={{ p: 1.5, borderColor: distribution === 'MIX_CLASSES' ? NAVY : '#e2e8f0' }}>
-                      <FormControlLabel value="MIX_CLASSES" control={<Radio />} label={<Box><Typography sx={{ fontWeight: 700 }}>Mix students from different classes</Typography><Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Distribute students across rooms using a mixing rule or automatic balanced distribution.</Typography></Box>} />
+                      <FormControlLabel value="MIX_CLASSES" control={<Radio />} label={<Box><Typography sx={{ fontWeight: 700 }}>Mix students from different classes</Typography><Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Rotate students from different classes and streams across rooms for the strongest mixing. Choose automatic or a fixed number of students per class block.</Typography></Box>} />
                       {distribution === 'MIX_CLASSES' ? (
                         <Box sx={{ pl: 4, pt: 1 }}>
                           <Stack direction={{ xs: 'column', sm: 'row' } as any} spacing={2} alignItems={{ sm: 'center' }}>
@@ -1517,7 +1517,7 @@ export default function ExaminationListsPage() {
                         Remaining capacity: {Math.max(0, totalCapacity - totalParticipants)} {totalCapacity < totalParticipants ? `(short by ${totalParticipants - totalCapacity})` : ''}
                       </Typography>
                       <Typography sx={{ fontSize: '0.82rem', color: '#334155', mt: 0.5 }}>
-                        Method: {distribution === 'KEEP_CLASS' ? 'Keep students in original classes' : mixMode === 'AUTO' ? 'Mix classes (automatic best distribution)' : `Mix classes (${mixQuantity} per class block)`}
+                        Method: {distribution === 'KEEP_CLASS' ? 'Class-balanced (sequential)' : mixMode === 'AUTO' ? 'Mix classes (automatic best distribution)' : `Mix classes (${mixQuantity} per class block)`}
                       </Typography>
                     </Box>
                     <Box sx={{ p: 1.5, bgcolor: '#fff', border: '1px solid #e2e8f0', borderRadius: 2, gridColumn: { md: '1 / -1' } }}>
@@ -2043,7 +2043,7 @@ export default function ExaminationListsPage() {
             <Box>
               <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '1.1rem' }}>Intelligent Room Allocation</Typography>
               <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mt: 0.25 }}>
-                Strict allocation could not place every student without same-class-level collision. Review analysis and apply a safe fix.
+                Strict mixing could not place every student without putting two students of the same class in one room. Review the remaining students and apply a safe fix.
               </Typography>
             </Box>
           </Stack>
@@ -2084,6 +2084,7 @@ export default function ExaminationListsPage() {
                   ['Unallocated', collisionReport.unallocatedStudents],
                   ['Remaining seats', collisionReport.remainingSeats],
                   ['Largest level', `${String(collisionReport.largestClassLevel.key || '-').toUpperCase()} (${collisionReport.largestClassLevel.count})`],
+                  ['Largest class', collisionReport.largestClass ? `${collisionReport.largestClass.name} (${collisionReport.largestClass.count})` : '-'],
                   ['Min. exceptions', collisionReport.minimumExceptionStudents],
                 ].map(([label, value]) => (
                   <Paper key={String(label)} elevation={0} sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}>
@@ -2136,7 +2137,7 @@ export default function ExaminationListsPage() {
                 <Typography sx={{ fontSize: '0.85rem', fontWeight: 800, color: NAVY }}>Advanced allocation options</Typography>
                 <FormControlLabel
                   control={<Checkbox checked={allowSameClassExceptions} onChange={(e) => setAllowSameClassExceptions(e.target.checked)} disabled={!collisionReport.canResolveWithExceptions || generating || collisionFixing} />}
-                  label={<Typography sx={{ fontSize: '0.82rem', color: '#334155' }}>Allow remaining students from the same class level to share a room (only unavoidable exceptions)</Typography>}
+                  label={<Typography sx={{ fontSize: '0.82rem', color: '#334155' }}>Allow only the remaining same-class students to share a room (unavoidable exceptions only)</Typography>}
                 />
                 {!collisionReport.canResolveWithExceptions ? (
                   <Alert severity="error" sx={{ mt: 1, borderRadius: 2 }}>Total room capacity is insufficient. Add more seats or rooms before generating.</Alert>
@@ -2172,9 +2173,28 @@ export default function ExaminationListsPage() {
                 ) : null}
               </Paper>
 
+              {collisionReport.classCounts?.length ? (
+                <Paper elevation={0} sx={{ p: 1.75, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}>
+                  <Typography sx={{ fontSize: '0.85rem', fontWeight: 800, color: NAVY, mb: 1 }}>Students by class</Typography>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 1 }}>
+                    {collisionReport.classCounts.map((c) => (
+                      <Box key={c.classKey} sx={{ p: 1, border: '1px solid #eef2f7', borderRadius: 1.5, bgcolor: '#f8fafc' }}>
+                        <Typography sx={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155' }}>{c.className}</Typography>
+                        <Typography sx={{ fontSize: '0.72rem', color: '#64748b' }}>{c.count} students</Typography>
+                      </Box>
+                    ))}
+                  </Box>
+                </Paper>
+              ) : null}
+
               {collisionReport.collisions?.length ? (
                 <Paper elevation={0} sx={{ p: 1.75, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}>
-                  <Typography sx={{ fontSize: '0.85rem', fontWeight: 800, color: NAVY, mb: 1 }}>Unresolved collisions</Typography>
+                  <Typography sx={{ fontSize: '0.85rem', fontWeight: 800, color: NAVY, mb: 1 }}>
+                    Remaining students ({collisionReport.collisions.length})
+                  </Typography>
+                  <Typography sx={{ fontSize: '0.76rem', color: '#64748b', mb: 1 }}>
+                    These students could not be placed without putting them in a room that already has a student from the same class.
+                  </Typography>
                   <Box sx={{ maxHeight: 220, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 2 }}>
                     <Table size="small">
                       <TableHead>
@@ -2234,9 +2254,9 @@ export default function ExaminationListsPage() {
               <WarningAmberRoundedIcon />
             </Box>
             <Box>
-              <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '1.1rem' }}>Same-class-level conflict</Typography>
+              <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '1.1rem' }}>Same-class conflict</Typography>
               <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mt: 0.25 }}>
-                This room already has a student from the same class level.
+                This room already has a student from the same class.
               </Typography>
             </Box>
           </Stack>

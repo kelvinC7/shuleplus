@@ -38,6 +38,7 @@ import LogoutIcon from '@mui/icons-material/Logout';
 import KeyboardReturnIcon from '@mui/icons-material/KeyboardReturn';
 import HistoryIcon from '@mui/icons-material/History';
 import { useAuth } from '../context/AuthContext';
+import { setFlash } from '../utils/flash';
 import { brand } from '../theme/theme';
 
 const OPEN_EVENT = 'tp:open-command-palette';
@@ -249,6 +250,7 @@ export default function CommandPalette() {
       writeRecent(cmd.id);
       setOpen(false);
       if (cmd.action === 'logout') {
+        setFlash('You have been signed out.', 'success');
         logout?.();
         navigate('/login');
       } else if (cmd.to) {

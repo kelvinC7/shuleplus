@@ -64,6 +64,9 @@ orgAdminRouter.put('/users/:userId/modules', (req, res, next) =>
 orgAdminRouter.patch('/users/:userId/status', (req, res, next) =>
   organizationAdminController.updateUserStatus(req, res, next)
 );
+orgAdminRouter.patch('/users/:userId/mfa', (req, res, next) =>
+  organizationAdminController.updateUserMfa(req, res, next)
+);
 orgAdminRouter.post('/users/:userId/reset-password', (req, res, next) =>
   organizationAdminController.resetUserPassword(req, res, next)
 );

@@ -308,8 +308,8 @@
   ],
   "calendarEvents": [
     {
-      "id": "cal-seed-f13efa60-006b-480e-b68d-c28896cdf323-term-1-begins",
-      "organizationId": "f13efa60-006b-480e-b68d-c28896cdf323",
+      "id": "cal-seed-9c21e145-9b3b-4d55-b649-6338d78769a9-term-1-begins",
+      "organizationId": "9c21e145-9b3b-4d55-b649-6338d78769a9",
       "title": "Term 1 Begins",
       "event_type": "TERM",
       "event_date": "2026-09-01",
@@ -319,8 +319,8 @@
       "academicYear": "2026-2027"
     },
     {
-      "id": "cal-seed-f13efa60-006b-480e-b68d-c28896cdf323-mid-term-examination",
-      "organizationId": "f13efa60-006b-480e-b68d-c28896cdf323",
+      "id": "cal-seed-9c21e145-9b3b-4d55-b649-6338d78769a9-mid-term-examination",
+      "organizationId": "9c21e145-9b3b-4d55-b649-6338d78769a9",
       "title": "Mid-Term Examination",
       "event_type": "EXAM",
       "event_date": "2026-10-15",
@@ -330,8 +330,8 @@
       "academicYear": "2026-2027"
     },
     {
-      "id": "cal-seed-f13efa60-006b-480e-b68d-c28896cdf323-staff-meeting",
-      "organizationId": "f13efa60-006b-480e-b68d-c28896cdf323",
+      "id": "cal-seed-9c21e145-9b3b-4d55-b649-6338d78769a9-staff-meeting",
+      "organizationId": "9c21e145-9b3b-4d55-b649-6338d78769a9",
       "title": "Staff Meeting",
       "event_type": "MEETING",
       "event_date": "2026-10-14",
@@ -341,8 +341,8 @@
       "academicYear": "2026-2027"
     },
     {
-      "id": "cal-seed-f13efa60-006b-480e-b68d-c28896cdf323-parent-meeting",
-      "organizationId": "f13efa60-006b-480e-b68d-c28896cdf323",
+      "id": "cal-seed-9c21e145-9b3b-4d55-b649-6338d78769a9-parent-meeting",
+      "organizationId": "9c21e145-9b3b-4d55-b649-6338d78769a9",
       "title": "Parent Meeting",
       "event_type": "MEETING",
       "event_date": "2026-11-20",
@@ -352,8 +352,8 @@
       "academicYear": "2026-2027"
     },
     {
-      "id": "cal-seed-f13efa60-006b-480e-b68d-c28896cdf323-sports-day",
-      "organizationId": "f13efa60-006b-480e-b68d-c28896cdf323",
+      "id": "cal-seed-9c21e145-9b3b-4d55-b649-6338d78769a9-sports-day",
+      "organizationId": "9c21e145-9b3b-4d55-b649-6338d78769a9",
       "title": "Sports Day",
       "event_type": "SPORT",
       "event_date": "2026-11-08",
@@ -363,8 +363,8 @@
       "academicYear": "2026-2027"
     },
     {
-      "id": "cal-seed-f13efa60-006b-480e-b68d-c28896cdf323-school-holiday",
-      "organizationId": "f13efa60-006b-480e-b68d-c28896cdf323",
+      "id": "cal-seed-9c21e145-9b3b-4d55-b649-6338d78769a9-school-holiday",
+      "organizationId": "9c21e145-9b3b-4d55-b649-6338d78769a9",
       "title": "School Holiday",
       "event_type": "HOLIDAY",
       "event_date": "2026-12-23",

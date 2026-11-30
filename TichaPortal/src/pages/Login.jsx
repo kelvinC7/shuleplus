@@ -17,6 +17,8 @@ import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import { useAuth } from '../context/AuthContext';
 import Splash from '../components/Splash';
+import { useTpToast } from '../components/TpToast';
+import { consumeFlash } from '../utils/flash';
 import { brand } from '../theme/theme';
 
 const STAFF_LOGIN_PREFS_KEY = 'babyeyi_staff_login_prefs';
@@ -81,7 +83,14 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
-  const { login, teacher, loading: authLoading } = useAuth();
+  const [mfaChallenge, setMfaChallenge] = useState(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaLoading, setMfaLoading] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [mfaMessage, setMfaMessage] = useState(null);
+  const [mfaMethod, setMfaMethod] = useState('email_otp');
+  const { login, completeMfa, resendMfaOtp, teacher, loading: authLoading } = useAuth();
+  const toast = useTpToast();
   const navigate = useNavigate();
   const location = useLocation();
   const passwordResetDone = location.state?.passwordReset === true;
@@ -91,17 +100,81 @@ export default function Login() {
   }, [teacher, authLoading, navigate]);
 
   useEffect(() => {
-    if (passwordResetDone) setStage('login');
-  }, [passwordResetDone]);
+    if (!passwordResetDone) return;
+    setStage('login');
+    toast.success('Password updated. Sign in with your new password.');
+  }, [passwordResetDone, toast]);
+
+  // Toast messages carried across a full page reload (e.g. "Signed out").
+  useEffect(() => {
+    const flash = consumeFlash();
+    if (!flash) return;
+    if (flash.variant === 'success') toast.success(flash.message);
+    else if (flash.variant === 'error') toast.error(flash.message);
+    else toast.info(flash.message);
+  }, [toast]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError(null);
+    setMfaMessage(null);
     setLoading(true);
     const result = await login(identifier, password, { rememberMe });
-    if (result.success) navigate('/');
-    else setError(result.message);
+    if (result.success) {
+      toast.success('Signed in successfully.');
+      navigate('/');
+    } else if (result.requiresMfa && result.challenge) {
+      setMfaChallenge(result.challenge);
+      setMfaCode('');
+      setMfaMethod('email_otp');
+      setMfaMessage(result.challenge.deliveryMessage || 'Enter the verification code sent to your email.');
+      toast.info(result.challenge.deliveryMessage || 'Verification code sent. Check your email.');
+      setStage('mfa');
+    } else {
+      setError(result.message);
+      toast.error(result.message || 'Sign in failed. Please try again.');
+    }
     setLoading(false);
+  };
+
+  const handleVerifyMfa = async (e) => {
+    e.preventDefault();
+    if (!mfaChallenge) return;
+    setError(null);
+    setMfaLoading(true);
+    const result = await completeMfa(mfaChallenge, mfaCode, {
+      rememberMe,
+      identifier,
+      method: mfaMethod,
+    });
+    if (result.success) {
+      toast.success('Verification successful. Welcome back!');
+      navigate('/');
+    } else if (result.requiresMfa && result.challenge) {
+      setMfaChallenge(result.challenge);
+      setMfaCode('');
+      setMfaMessage(result.challenge.deliveryMessage || 'Enter the next verification code.');
+      toast.info(result.challenge.deliveryMessage || 'Enter the next verification code.');
+    } else {
+      setError(result.message || 'Verification failed. Please try again.');
+      toast.error(result.message || 'Invalid or expired code. Please try again.');
+    }
+    setMfaLoading(false);
+  };
+
+  const handleResendMfa = async () => {
+    if (!mfaChallenge || resendLoading) return;
+    setError(null);
+    setResendLoading(true);
+    const result = await resendMfaOtp(mfaChallenge.mfaSessionToken);
+    if (result.success) {
+      setMfaMessage(result.message || 'A new code was sent to your email.');
+      toast.success(result.message || 'A new code was sent to your email.');
+    } else {
+      setError(result.message || 'Could not resend code.');
+      toast.error(result.message || 'Could not resend code.');
+    }
+    setResendLoading(false);
   };
 
   if (authLoading) return <Splash />;
@@ -270,113 +343,233 @@ export default function Login() {
           </Typography>
 
           <Box sx={{ width: '100%', maxWidth: 400, ...fadeUpSx }}>
-            <Stack direction="row" alignItems="center" spacing={0.5}>
-              <IconButton
-                aria-label="Back"
-                onClick={() => setStage('welcome')}
-                sx={{ color: 'rgba(255,255,255,0.8)', ml: -1 }}
-              >
-                <ArrowBackIcon />
-              </IconButton>
-              <Typography sx={{ fontSize: 24, fontWeight: 800, color: '#fff', letterSpacing: '-0.01em' }}>
-                Sign in
-              </Typography>
-            </Stack>
-
-            {passwordResetDone ? (
-              <Alert severity="success" sx={{ mt: 2, mb: 1, borderRadius: 1.25 }}>
-                Password updated. Sign in with your new password.
-              </Alert>
-            ) : null}
-
-            {error ? (
-              <Alert severity="error" sx={{ mt: 2, mb: 1, borderRadius: 1.25 }}>
-                {error}
-              </Alert>
-            ) : null}
-
-            <Box component="form" onSubmit={handleSubmit}>
-              <Stack spacing={2.5} sx={{ mt: 2.5 }}>
-                <TextField
-                  fullWidth
-                  variant="standard"
-                  label="Email or phone"
-                  autoComplete="username"
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  required
-                  sx={fieldSx}
-                />
-                <TextField
-                  fullWidth
-                  variant="standard"
-                  label="Password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  sx={fieldSx}
-                  InputProps={{
-                    endAdornment: (
-                      <InputAdornment position="end">
-                        <IconButton
-                          edge="end"
-                          onClick={() => setShowPassword((v) => !v)}
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                          sx={{ color: 'rgba(255,255,255,0.75)' }}
-                        >
-                          {showPassword ? (
-                            <VisibilityOffOutlinedIcon fontSize="small" />
-                          ) : (
-                            <VisibilityOutlinedIcon fontSize="small" />
-                          )}
-                        </IconButton>
-                      </InputAdornment>
-                    ),
-                  }}
-                />
-                <Stack direction="row" alignItems="center" justifyContent="space-between">
-                  <FormControlLabel
-                    control={
-                      <Checkbox
-                        size="small"
-                        checked={rememberMe}
-                        onChange={(e) => setRememberMe(e.target.checked)}
-                        sx={{ color: 'rgba(255,255,255,0.6)', '&.Mui-checked': { color: brand.primary } }}
-                      />
-                    }
-                    label={
-                      <Typography sx={{ fontSize: 12.5, color: 'rgba(255,255,255,0.75)' }}>
-                        Keep me signed in
-                      </Typography>
-                    }
-                    sx={{ mx: 0 }}
-                  />
-                  <Button
-                    component={Link}
-                    to="/forgot-password"
-                    size="small"
-                    sx={{ fontWeight: 600, color: 'rgba(255,255,255,0.85)', textTransform: 'none' }}
+            {stage === 'mfa' ? (
+              <>
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <IconButton
+                    aria-label="Back"
+                    onClick={() => {
+                      setStage('login');
+                      setMfaChallenge(null);
+                      setMfaCode('');
+                      setError(null);
+                      setMfaMessage(null);
+                    }}
+                    sx={{ color: 'rgba(255,255,255,0.8)', ml: -1 }}
                   >
-                    Forgot password?
-                  </Button>
+                    <ArrowBackIcon />
+                  </IconButton>
+                  <Typography sx={{ fontSize: 24, fontWeight: 800, color: '#fff', letterSpacing: '-0.01em' }}>
+                    Verify sign-in
+                  </Typography>
                 </Stack>
-                <Button
-                  type="submit"
-                  fullWidth
-                  size="large"
-                  variant="contained"
-                  color="primary"
-                  disabled={loading || !identifier.trim() || !password}
-                  endIcon={loading ? undefined : <ArrowForwardIcon />}
-                  startIcon={loading ? <CircularProgress size={16} color="inherit" /> : undefined}
-                  sx={submitSx}
-                >
-                  {loading ? 'Signing in…' : 'Sign in'}
-                </Button>
-              </Stack>
-            </Box>
+
+                <Typography sx={{ mt: 1.5, fontSize: 13, color: 'rgba(255,255,255,0.72)', lineHeight: 1.6 }}>
+                  {mfaMessage || mfaChallenge?.deliveryMessage || 'Enter the 6-digit code sent to your email.'}
+                </Typography>
+
+                {mfaChallenge?.devOtpHint ? (
+                  <Alert severity="info" sx={{ mt: 2, mb: 1, borderRadius: 1.25 }}>
+                    {mfaChallenge.devOtpHint}
+                  </Alert>
+                ) : null}
+
+                {error ? (
+                  <Alert severity="error" sx={{ mt: 2, mb: 1, borderRadius: 1.25 }}>
+                    {error}
+                  </Alert>
+                ) : null}
+
+                <Box component="form" onSubmit={handleVerifyMfa}>
+                  <Stack spacing={2.5} sx={{ mt: 2.5 }}>
+                    {mfaChallenge?.authenticatorEnabled ? (
+                      <Stack direction="row" spacing={1}>
+                        {[
+                          { value: 'email_otp', label: 'Email / SMS code' },
+                          { value: 'authenticator', label: 'Authenticator app' },
+                        ].map((opt) => (
+                          <Button
+                            key={opt.value}
+                            type="button"
+                            size="small"
+                            variant={mfaMethod === opt.value ? 'contained' : 'outlined'}
+                            color="primary"
+                            onClick={() => {
+                              setMfaMethod(opt.value);
+                              setMfaCode('');
+                              setError(null);
+                              setMfaMessage(
+                                opt.value === 'authenticator'
+                                  ? 'Open your authenticator app and enter the 6-digit code.'
+                                  : mfaChallenge?.deliveryMessage || 'Enter the code sent to your email.'
+                              );
+                            }}
+                            sx={{ flex: 1, textTransform: 'none', fontWeight: 600, borderRadius: 999 }}
+                          >
+                            {opt.label}
+                          </Button>
+                        ))}
+                      </Stack>
+                    ) : null}
+
+                    <TextField
+                      fullWidth
+                      variant="standard"
+                      label={mfaMethod === 'authenticator' ? 'Authenticator code' : 'Verification code'}
+                      autoComplete="one-time-code"
+                      inputMode="numeric"
+                      value={mfaCode}
+                      onChange={(e) =>
+                        setMfaCode(
+                          e.target.value.replace(/\D/g, '').slice(0, mfaMethod === 'authenticator' ? 6 : 8)
+                        )
+                      }
+                      required
+                      sx={fieldSx}
+                      placeholder={
+                        mfaMethod === 'authenticator' ? 'Enter 6-digit app code' : 'Enter 6-digit code'
+                      }
+                    />
+
+                    <Button
+                      type="submit"
+                      fullWidth
+                      size="large"
+                      variant="contained"
+                      color="primary"
+                      disabled={mfaLoading || mfaCode.trim().length < 6}
+                      endIcon={mfaLoading ? undefined : <ArrowForwardIcon />}
+                      startIcon={mfaLoading ? <CircularProgress size={16} color="inherit" /> : undefined}
+                      sx={submitSx}
+                    >
+                      {mfaLoading ? 'Verifying…' : 'Verify & sign in'}
+                    </Button>
+
+                    {mfaMethod === 'email_otp' ? (
+                      <Button
+                        type="button"
+                        variant="text"
+                        disabled={resendLoading}
+                        onClick={handleResendMfa}
+                        sx={{ color: 'rgba(255,255,255,0.85)', textTransform: 'none', fontWeight: 600 }}
+                      >
+                        {resendLoading ? 'Sending code…' : 'Resend code'}
+                      </Button>
+                    ) : null}
+                  </Stack>
+                </Box>
+              </>
+            ) : (
+              <>
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <IconButton
+                    aria-label="Back"
+                    onClick={() => setStage('welcome')}
+                    sx={{ color: 'rgba(255,255,255,0.8)', ml: -1 }}
+                  >
+                    <ArrowBackIcon />
+                  </IconButton>
+                  <Typography sx={{ fontSize: 24, fontWeight: 800, color: '#fff', letterSpacing: '-0.01em' }}>
+                    Sign in
+                  </Typography>
+                </Stack>
+
+                {passwordResetDone ? (
+                  <Alert severity="success" sx={{ mt: 2, mb: 1, borderRadius: 1.25 }}>
+                    Password updated. Sign in with your new password.
+                  </Alert>
+                ) : null}
+
+                {error ? (
+                  <Alert severity="error" sx={{ mt: 2, mb: 1, borderRadius: 1.25 }}>
+                    {error}
+                  </Alert>
+                ) : null}
+
+                <Box component="form" onSubmit={handleSubmit}>
+                  <Stack spacing={2.5} sx={{ mt: 2.5 }}>
+                    <TextField
+                      fullWidth
+                      variant="standard"
+                      label="Email or phone"
+                      autoComplete="username"
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      required
+                      sx={fieldSx}
+                    />
+                    <TextField
+                      fullWidth
+                      variant="standard"
+                      label="Password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      sx={fieldSx}
+                      InputProps={{
+                        endAdornment: (
+                          <InputAdornment position="end">
+                            <IconButton
+                              edge="end"
+                              onClick={() => setShowPassword((v) => !v)}
+                              aria-label={showPassword ? 'Hide password' : 'Show password'}
+                              sx={{ color: 'rgba(255,255,255,0.75)' }}
+                            >
+                              {showPassword ? (
+                                <VisibilityOffOutlinedIcon fontSize="small" />
+                              ) : (
+                                <VisibilityOutlinedIcon fontSize="small" />
+                              )}
+                            </IconButton>
+                          </InputAdornment>
+                        ),
+                      }}
+                    />
+                    <Stack direction="row" alignItems="center" justifyContent="space-between">
+                      <FormControlLabel
+                        control={
+                          <Checkbox
+                            size="small"
+                            checked={rememberMe}
+                            onChange={(e) => setRememberMe(e.target.checked)}
+                            sx={{ color: 'rgba(255,255,255,0.6)', '&.Mui-checked': { color: brand.primary } }}
+                          />
+                        }
+                        label={
+                          <Typography sx={{ fontSize: 12.5, color: 'rgba(255,255,255,0.75)' }}>
+                            Keep me signed in
+                          </Typography>
+                        }
+                        sx={{ mx: 0 }}
+                      />
+                      <Button
+                        component={Link}
+                        to="/forgot-password"
+                        size="small"
+                        sx={{ fontWeight: 600, color: 'rgba(255,255,255,0.85)', textTransform: 'none' }}
+                      >
+                        Forgot password?
+                      </Button>
+                    </Stack>
+                    <Button
+                      type="submit"
+                      fullWidth
+                      size="large"
+                      variant="contained"
+                      color="primary"
+                      disabled={loading || !identifier.trim() || !password}
+                      endIcon={loading ? undefined : <ArrowForwardIcon />}
+                      startIcon={loading ? <CircularProgress size={16} color="inherit" /> : undefined}
+                      sx={submitSx}
+                    >
+                      {loading ? 'Signing in…' : 'Sign in'}
+                    </Button>
+                  </Stack>
+                </Box>
+              </>
+            )}
           </Box>
         </>
       )}

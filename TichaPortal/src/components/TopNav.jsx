@@ -17,6 +17,7 @@ import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import GridViewRoundedIcon from '@mui/icons-material/GridViewRounded';
 import ScanHubModal from './ScanHubModal';
 import { useAuth } from '../context/AuthContext';
+import { setFlash } from '../utils/flash';
 import {
   resolveTeacherPhotoUrl,
   teacherDisplayName,
@@ -75,6 +76,7 @@ const TopNav = ({ title, onMenuClick, isMain = true }) => {
 
   const handleLogout = () => {
     setAnchor(null);
+    setFlash('You have been signed out.', 'success');
     logout?.();
     navigate('/login');
   };

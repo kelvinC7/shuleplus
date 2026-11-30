@@ -1715,7 +1715,9 @@ export type ExaminationCollisionReport = {
   unallocatedStudents: number;
   remainingSeats: number;
   largestClassLevel: { key: string; count: number };
+  largestClass: { key: string; name: string; count: number };
   collisions: Array<{ studentId: string; studentName: string; studentCode?: string | null; className: string; classLevel: string; reason: string }>;
+  classCounts: Array<{ classKey: string; className: string; count: number; roomsNeeded: number }>;
   classLevelCounts: Array<{ classLevel: string; count: number; roomsNeeded: number }>;
   roomOccupancy: Array<{ roomKey: string; roomName: string; capacity: number; used: number; remaining: number; classLevels: string[] }>;
   canResolveWithExceptions: boolean;

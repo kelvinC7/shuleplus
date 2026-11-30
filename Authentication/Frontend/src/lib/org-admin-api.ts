@@ -252,6 +252,11 @@ export const orgAdminApi = {
   ) => api.put(`/iam/org/users/${userId}/modules`, body),
   updateStatus: (userId: string, status: UserStatus) =>
     api.patch(`/iam/org/users/${userId}/status`, { status }),
+  updateMfa: (userId: string, mfaEnabled: boolean) =>
+    api.patch<{ success: boolean; data: { id: string; mfaEnabled: boolean } }>(
+      `/iam/org/users/${userId}/mfa`,
+      { mfaEnabled }
+    ),
   resetPassword: (userId: string, body?: { password?: string; sendEmail?: boolean }) =>
     api.post<{ success: boolean; data: { tempPassword: string; emailSent: boolean } }>(
       `/iam/org/users/${userId}/reset-password`,

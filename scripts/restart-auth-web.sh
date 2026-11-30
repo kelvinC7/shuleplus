@@ -39,11 +39,23 @@ pm2 start "npx next start -H 0.0.0.0 -p ${PORT}" --name auth-web --interpreter n
   --env NEXT_IGNORE_INCORRECT_LOCKFILE=true \
   --env HOSTNAME=0.0.0.0 >>"$LOG" 2>&1
 
-sleep 6
-if pm2 describe auth-web 2>/dev/null | grep -qE 'status\s+\|\s+online'; then
-  echo "OK: auth-web online" | tee -a "$LOG"
-else
-  echo "ERROR: auth-web not online - pm2 logs auth-web --lines 80" | tee -a "$LOG"
+# Wait for PM2 online + HTTP readiness. PM2 table uses unicode box char (│) or ascii (|).
+online=0
+for i in $(seq 1 20); do
+  if pm2 describe auth-web 2>/dev/null | grep -qE 'status\s+[│|]\s+online'; then
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PORT}/login" 2>/dev/null || echo 000)
+    if [ "$code" != "000" ] && [ "$code" != "502" ] && [ "$code" != "503" ]; then
+      echo "OK: auth-web online (http=$code, attempt=$i)" | tee -a "$LOG"
+      online=1
+      break
+    fi
+  fi
+  sleep 3
+done
+
+if [ "$online" -ne 1 ]; then
+  echo "ERROR: auth-web not ready after retries - pm2 logs auth-web --lines 80" | tee -a "$LOG"
+  pm2 describe auth-web 2>&1 | tail -40 | tee -a "$LOG" || true
   pm2 logs auth-web --lines 80 --nostream 2>&1 | tail -60 | tee -a "$LOG" || true
   exit 1
 fi
