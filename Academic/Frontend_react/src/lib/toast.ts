@@ -44,7 +44,7 @@ export function dismissToast(id: string) {
 function push(kind: ToastKind, title: string, duration = 4200, detail?: string) {
   const message = title.trim();
   if (!message) return;
-  const sub = detail?.trim() || undefined;
+  const sub = typeof detail === 'string' ? detail.trim() || undefined : undefined;
   const last = toasts[toasts.length - 1];
   if (last && last.kind === kind && last.title === message && last.detail === sub) {
     dismissToast(last.id);

@@ -8,6 +8,7 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Collapse,
   Dialog,
   DialogActions,
   DialogContent,
@@ -26,6 +27,8 @@ import {
   Step,
   StepLabel,
   Stepper,
+  Tab,
+  Tabs,
   Table,
   TableBody,
   TableCell,
@@ -77,6 +80,9 @@ import {
   publishExaminationList,
   unpublishExaminationList,
   listExaminationTypes,
+  getExaminationAllocationSettings,
+  saveExaminationAllocationSettings,
+  type ExaminationAllocationSettings,
   type ExaminationList,
   type ExaminationListRoom,
   type ExaminationAllocation,
@@ -85,6 +91,49 @@ import {
   type ExaminationListPreview,
   type ExaminationMasterStudent,
 } from '@/services/api';
+
+/**
+ * Class labels stored on old allocations can be truncated/lower-cased
+ * (e.g. "l4" instead of "L4 BDC"). Resolve every allocation through the
+ * canonical class records on the list so room stats always show the real
+ * class/stream names.
+ */
+function buildCanonicalClassMap(detail: ExaminationList | null): Map<string, string> {
+  const map = new Map<string, string>();
+  const score = (label: string) => {
+    const clean = String(label || '').replace(/\s+/g, ' ').trim();
+    const tokens = clean ? clean.split(' ').length : 0;
+    const upper = (clean.match(/[A-Z]/g) || []).length;
+    return tokens * 10 + upper + clean.length / 100;
+  };
+  const consider = (classId?: string | null, label?: string | null) => {
+    const id = String(classId || '').trim();
+    const clean = String(label || '').replace(/\s+/g, ' ').trim();
+    if (!id || !clean) return;
+    const prev = map.get(id);
+    if (!prev || score(clean) > score(prev)) map.set(id, clean);
+  };
+  for (const c of detail?.classes || []) consider(c.classId, c.className);
+  for (const a of detail?.allocations || []) consider(a.classId, a.className);
+  for (const room of detail?.rooms || []) {
+    for (const a of room.allocations || []) consider(a.classId, a.className);
+  }
+  return map;
+}
+
+function canonicalClassName(allocation: any, map: Map<string, string>): string {
+  const byId = map.get(String(allocation?.classId || '').trim());
+  if (byId) return byId;
+  const own = String(allocation?.className || '').replace(/\s+/g, ' ').trim();
+  return own || 'Unassigned';
+}
+
+function classLevelFromLabel(label: string): string {
+  const clean = String(label || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return 'Unassigned';
+  const parts = clean.split(' ');
+  return parts.length > 1 ? parts.slice(0, -1).join(' ') : clean;
+}
 
 const NAVY = '#000435';
 const steps = ['Room Configuration', 'Select Participating Classes', 'Student Distribution', 'Review & Generate'];
@@ -176,9 +225,11 @@ export default function ExaminationListsPage() {
   const [selectedExamTimetableId, setSelectedExamTimetableId] = useState('');
   const [wizardExamTypeId, setWizardExamTypeId] = useState('');
   const [defaultCapacity, setDefaultCapacity] = useState(40);
-  const [distribution, setDistribution] = useState<ExaminationDistributionMethod>('KEEP_CLASS');
+  const [distribution, setDistribution] = useState<ExaminationDistributionMethod>('MIX_CLASSES');
   const [mixMode, setMixMode] = useState<'AUTO' | 'CUSTOM'>('AUTO');
   const [mixQuantity, setMixQuantity] = useState(5);
+  const [maxSameClassPerRoom, setMaxSameClassPerRoom] = useState(1);
+  const [maxClassesPerRoom, setMaxClassesPerRoom] = useState<number | ''>('');
   const [generating, setGenerating] = useState(false);
   const [regenConfirm, setRegenConfirm] = useState(false);
   const [collisionOpen, setCollisionOpen] = useState(false);
@@ -198,6 +249,7 @@ export default function ExaminationListsPage() {
   const [moveTargetRoom, setMoveTargetRoom] = useState('');
 
   const [viewRoom, setViewRoom] = useState<ExaminationListRoom | null>(null);
+  const [expandedRooms, setExpandedRooms] = useState<Record<string, boolean>>({});
   const [filterExamTypeId, setFilterExamTypeId] = useState('');
   const [examTypes, setExamTypes] = useState<Array<{ id: string; name: string }>>([]);
   const [roomEditMode, setRoomEditMode] = useState(false);
@@ -363,11 +415,16 @@ export default function ExaminationListsPage() {
     setSelectedExamTimetableId('');
     setWizardExamTypeId('');
     try {
-      await loadWizardContext('', '');
+      const [, allocSettings] = await Promise.all([
+        loadWizardContext('', ''),
+        getExaminationAllocationSettings().catch(() => null),
+      ]);
       setDefaultCapacity(40);
-      setDistribution('KEEP_CLASS');
+      setDistribution(allocSettings?.defaultDistributionMethod || 'MIX_CLASSES');
       setMixMode('AUTO');
-      setMixQuantity(5);
+      setMixQuantity(Math.max(1, allocSettings?.maxSameClassPerRoom || 1));
+      setMaxSameClassPerRoom(Math.max(1, allocSettings?.maxSameClassPerRoom || 1));
+      setMaxClassesPerRoom(allocSettings?.maxClassesPerRoom && allocSettings.maxClassesPerRoom > 0 ? allocSettings.maxClassesPerRoom : '');
     } catch {
       setWizardOpen(false);
     } finally {
@@ -409,10 +466,10 @@ export default function ExaminationListsPage() {
   const canNext = useMemo(() => {
     if (wizardStep === 0) return selectedRooms.length > 0 && selectedRooms.every((r) => r.roomName.trim() && r.capacity > 0);
     if (wizardStep === 1) return selectedClasses.length > 0;
-    if (wizardStep === 2) return distribution === 'KEEP_CLASS' || mixMode === 'AUTO' || mixQuantity > 0;
+    if (wizardStep === 2) return maxSameClassPerRoom > 0 && (distribution === 'KEEP_CLASS' || mixMode === 'AUTO' || mixQuantity > 0);
     if (wizardStep === 3) return totalCapacity >= totalParticipants && totalParticipants > 0 && selectedRooms.length > 0;
     return true;
-  }, [wizardStep, selectedRooms, selectedClasses, distribution, mixMode, mixQuantity, totalCapacity, totalParticipants]);
+  }, [wizardStep, selectedRooms, selectedClasses, distribution, mixMode, mixQuantity, maxSameClassPerRoom, totalCapacity, totalParticipants]);
 
   function buildGeneratePayload(overrides?: { allowSameClassExceptions?: boolean; dryRun?: boolean }) {
     const selectedExam = wizardTimetables.find((t) => t.id === selectedExamTimetableId);
@@ -433,7 +490,9 @@ export default function ExaminationListsPage() {
       })),
       participatingClassIds: selectedClasses.map((c) => c.id),
       distributionMethod: distribution,
-      mixQuantity: distribution === 'MIX_CLASSES' && mixMode === 'CUSTOM' ? mixQuantity : null,
+      mixQuantity: distribution === 'MIX_CLASSES' && mixMode === 'CUSTOM' ? mixQuantity : maxSameClassPerRoom,
+      maxSameClassPerRoom,
+      maxClassesPerRoom: maxClassesPerRoom === '' ? null : Math.max(1, Math.floor(Number(maxClassesPerRoom) || 1)),
       allowSameClassExceptions: overrides?.allowSameClassExceptions ?? allowSameClassExceptions,
       dryRun: overrides?.dryRun,
     };
@@ -452,14 +511,25 @@ export default function ExaminationListsPage() {
     else setGenerating(true);
     try {
       const payload = buildGeneratePayload(overrides);
+      // Persist the allocation setting so Academic settings stay in sync.
+      void saveExaminationAllocationSettings({
+        maxSameClassPerRoom,
+        maxClassesPerRoom: maxClassesPerRoom === '' ? null : Math.max(1, Math.floor(Number(maxClassesPerRoom) || 1)),
+        defaultDistributionMethod: distribution,
+      }).catch(() => undefined);
       const result = await generateExaminationList(payload);
       if ((result as any)?.preview) {
         setCollisionPreview(result as ExaminationListPreview);
-        toast.success('Intelligent auto-fix preview ready. Review before saving.');
+        const p = result as any;
+        const note = p?.allocationMeta?.overflowNote;
+        if (note) toast.success('Preview ready: remaining students can be placed into remaining room capacity.');
+        else toast.success('Intelligent auto-fix preview ready. Review before saving.');
         return;
       }
       const list = result as ExaminationList;
-      toast.success('Examination list generated successfully');
+      const overflowNote = (list as any)?.allocationMeta?.overflowNote;
+      if (overflowNote) toast.success('Examination list generated. Some students were placed into remaining room capacity — review allocation summary.');
+      else toast.success('Examination list generated successfully');
       setCollisionOpen(false);
       setCollisionReport(null);
       setCollisionPreview(null);
@@ -823,14 +893,15 @@ export default function ExaminationListsPage() {
   }
 
   const rooms = detail?.rooms || [];
+  const canonicalClassMap = useMemo(() => buildCanonicalClassMap(detail), [detail]);
   const filteredRooms = useMemo(() => {
     const q = roomSearch.trim().toLowerCase();
     if (!q) return rooms;
     return rooms.filter((r) => {
-      const classesText = [...new Set((r.allocations || []).map((a) => a.className))].join(' ').toLowerCase();
+      const classesText = [...new Set((r.allocations || []).map((a) => canonicalClassName(a, canonicalClassMap)))].join(' ').toLowerCase();
       return `${r.roomName} ${r.roomNumber || ''} ${classesText}`.toLowerCase().includes(q);
     });
-  }, [rooms, roomSearch]);
+  }, [rooms, roomSearch, canonicalClassMap]);
 
   const pagedRooms = filteredRooms.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage);
 
@@ -844,7 +915,7 @@ export default function ExaminationListsPage() {
         rows.push([room.roomName, room.roomNumber || '', '', '(No students)', '', '']);
       } else {
         for (const a of allocs) {
-          rows.push([room.roomName, room.roomNumber || '', a.studentCode || a.studentId, a.studentName, a.className, a.gender || '']);
+          rows.push([room.roomName, room.roomNumber || '', a.studentCode || a.studentId, a.studentName, canonicalClassName(a, canonicalClassMap), a.gender || '']);
         }
       }
     }
@@ -865,11 +936,11 @@ export default function ExaminationListsPage() {
     const palette = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#dc2626', '#0891b2', '#4f46e5', '#0f766e'];
     const sections = roomsToPrint.map((room) => {
       const allocs = room.allocations || [];
-      const classes = [...new Set(allocs.map((a) => a.className))].join(', ') || '—';
+      const classes = [...new Set(allocs.map((a) => canonicalClassName(a, canonicalClassMap)))].join(', ') || '—';
       const groups: Array<{ className: string; students: typeof allocs }> = [];
       const gmap = new Map<string, { className: string; students: typeof allocs }>();
       for (const a of allocs) {
-        const k = a.className || '—';
+        const k = canonicalClassName(a, canonicalClassMap);
         if (!gmap.has(k)) { const g = { className: k, students: [] as typeof allocs }; gmap.set(k, g); groups.push(g); }
         gmap.get(k)!.students.push(a);
       }
@@ -880,7 +951,7 @@ export default function ExaminationListsPage() {
             const head = `<tr><td colspan="4" style="background:${accent}18;color:${accent};font-weight:800;border-left:5px solid ${accent};padding:10px 8px">${esc(g.className)} <span style="float:right;font-weight:600;color:#64748b">${g.students.length} student${g.students.length === 1 ? '' : 's'}</span></td></tr>`;
             const rows = g.students.map((a) => {
               rowNo += 1;
-              return `<tr><td style="border-left:4px solid ${accent}">${rowNo}</td><td>${esc(a.studentCode || a.studentId)}</td><td style="font-weight:600">${esc(a.studentName)}</td><td>${esc(a.className)}</td></tr>`;
+              return `<tr><td style="border-left:4px solid ${accent}">${rowNo}</td><td>${esc(a.studentCode || a.studentId)}</td><td style="font-weight:600">${esc(a.studentName)}</td><td>${esc(canonicalClassName(a, canonicalClassMap))}</td></tr>`;
             }).join('');
             return head + rows;
           }).join('')
@@ -936,6 +1007,8 @@ export default function ExaminationListsPage() {
     const examFrom = detail.startDate || detail.examinationTimetable?.startDate;
     const examTo = detail.endDate || detail.examinationTimetable?.endDate;
     const fmt = (v?: string | null) => v ? new Date(v).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
+    const classMap = buildCanonicalClassMap(detail);
+    const classOf = (a: any) => canonicalClassName(a, classMap);
 
     for (let idx = 0; idx < roomsToPrint.length; idx++) {
       const room = roomsToPrint[idx];
@@ -990,27 +1063,59 @@ export default function ExaminationListsPage() {
       });
       y = y + 2 * (cardH + 8) + 4;
 
-      // Allocated classes - full width
-      const classList = [...new Set(allocs.map((a) => a.className).filter(Boolean))];
-      const classText = classList.length ? classList.join(', ') : '—';
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(10.5);
-      const classLines = doc.splitTextToSize(classText, pageWidth - margin * 2 - 20);
-      const classCardH = Math.max(42, 28 + classLines.length * 13);
-      doc.setFillColor(248,250,252);
-      doc.setDrawColor(226,232,240);
-      doc.roundedRect(margin, y, pageWidth - margin * 2, classCardH, 4, 4, 'FD');
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...slate);
-      doc.text(`ALLOCATED CLASSES (${classList.length})`, margin + 10, y + 13);
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(classList.length > 6 ? 10 : 11); doc.setTextColor(...navy);
-      doc.text(classLines, margin + 10, y + 27);
-      y = y + classCardH + 10;
+      // Modern room class distribution (class/stream + class level totals)
+      const classCountMap = new Map<string, number>();
+      const levelCountMap = new Map<string, number>();
+      for (const a of allocs) {
+        const label = classOf(a);
+        classCountMap.set(label, (classCountMap.get(label) || 0) + 1);
+        const level = classLevelFromLabel(label);
+        levelCountMap.set(level, (levelCountMap.get(level) || 0) + 1);
+      }
+      const classDistRows = [...classCountMap.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }));
+      const levelDistRows = [...levelCountMap.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }));
+      const distColW = (pageWidth - margin * 2 - 12) / 2;
+      const maxDistRows = Math.max(classDistRows.length, levelDistRows.length, 1);
+      const distRowH = 17;
+      const distCardH = 42 + maxDistRows * distRowH;
+      if (y + distCardH > pageHeight - 90) { doc.addPage(); drawHeader(); y = 90; }
+      const drawDistCard = (x: number, title: string, rows: Array<[string, number]>, accent: [number, number, number]) => {
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(x, y, distColW, distCardH, 6, 6, 'FD');
+        doc.setFillColor(accent[0], accent[1], accent[2]);
+        doc.roundedRect(x, y, distColW, 5, 2.5, 2.5, 'F');
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...slate);
+        doc.text(title.toUpperCase(), x + 10, y + 18);
+        doc.setFontSize(8); doc.setTextColor(accent[0], accent[1], accent[2]);
+        doc.text(`${rows.reduce((n, [, c]) => n + c, 0)} students`, x + distColW - 10, y + 18, { align: 'right' });
+        let ry = y + 34;
+        rows.slice(0, maxDistRows).forEach(([label, count], i) => {
+          if (i % 2 === 0) {
+            doc.setFillColor(248, 250, 252);
+            doc.roundedRect(x + 8, ry - 11, distColW - 16, 14, 2, 2, 'F');
+          }
+          doc.setFont('helvetica', 'bold'); doc.setFontSize(7.4); doc.setTextColor(51, 65, 85);
+          doc.text(doc.splitTextToSize(label, distColW - 52)[0], x + 12, ry);
+          doc.setTextColor(accent[0], accent[1], accent[2]);
+          doc.text(String(count), x + distColW - 14, ry, { align: 'right' });
+          ry += distRowH;
+        });
+        if (!rows.length) {
+          doc.setFont('helvetica', 'normal'); doc.setTextColor(148, 163, 184);
+          doc.text('No students', x + 12, y + 36);
+        }
+      };
+      drawDistCard(margin, 'By Class / Stream', classDistRows, [37, 99, 235]);
+      drawDistCard(margin + distColW + 12, 'By Class Level Total', levelDistRows, [15, 118, 110]);
+      y = y + distCardH + 12;
 
       // Group by class with color differentiation
       const palette: Array<[number,number,number]> = [[37,99,235],[5,150,105],[217,119,6],[124,58,237],[220,38,38],[8,145,178],[79,70,229],[15,118,110]];
       const groups: Array<{ className: string; students: typeof allocs }> = [];
       const gmap = new Map<string, { className: string; students: typeof allocs }>();
       for (const a of allocs) {
-        const k = a.className || '—';
+        const k = classOf(a);
         if (!gmap.has(k)) { const g = { className: k, students: [] as typeof allocs }; gmap.set(k, g); groups.push(g); }
         gmap.get(k)!.students.push(a);
       }
@@ -1045,7 +1150,7 @@ export default function ExaminationListsPage() {
 
         const body = g.students.map((a) => {
           rowNo += 1;
-          return [String(rowNo), a.studentCode || a.studentId || '—', a.studentName, a.className];
+          return [String(rowNo), a.studentCode || a.studentId || '—', a.studentName, classOf(a)];
         });
 
         autoTable(doc, {
@@ -1273,6 +1378,37 @@ export default function ExaminationListsPage() {
           </Box>
           {detailLoading ? <Box sx={{ py: 4, display: 'grid', placeItems: 'center' }}><CircularProgress size={22} /></Box> : (
             <>
+              {(() => {
+                const allocated = rooms.reduce((n, r) => n + (r.allocations?.length || 0), 0);
+                const totalCap = rooms.reduce((n, r) => n + (r.capacity || 0), 0);
+                const totalParticipants = (detail.classes || []).reduce((n, c) => n + (c.studentCount || 0), 0);
+                const unassigned = Math.max(0, totalParticipants - allocated);
+                const maxSame = Number((detail as any)?.allocationMeta?.maxSameClassPerRoom || (detail as any)?.maxSameClassPerRoom || 0);
+                return (
+                  <Box sx={{ px: { xs: 2, sm: 2.5 }, pt: 2 }}>
+                    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(6, 1fr)' }, gap: 1 }}>
+                      {[
+                        { label: 'Participating classes', value: detail.classes?.length || 0 },
+                        { label: 'Total students', value: totalParticipants },
+                        { label: 'Rooms used', value: rooms.length },
+                        { label: 'Available capacity', value: totalCap },
+                        { label: 'Allocated', value: allocated },
+                        { label: 'Unassigned', value: unassigned, warn: unassigned > 0 },
+                      ].map((s) => (
+                        <Paper key={s.label} elevation={0} sx={{ p: 1.25, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: s.warn ? '#fff7ed' : '#fbfdff' }}>
+                          <Typography sx={{ fontSize: '0.68rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>{s.label}</Typography>
+                          <Typography sx={{ fontSize: '1.15rem', fontWeight: 800, color: s.warn ? '#c2410c' : NAVY }}>{s.value}</Typography>
+                        </Paper>
+                      ))}
+                    </Box>
+                    {maxSame > 0 ? (
+                      <Typography sx={{ mt: 1, fontSize: '0.76rem', color: '#475569' }}>
+                        Same-class limit per room: <b>{maxSame}</b> student(s). Room capacity is always respected.
+                      </Typography>
+                    ) : null}
+                  </Box>
+                );
+              })()}
               <TableContainer>
                 <Table size="small" stickyHeader>
                   <TableHead>
@@ -1285,24 +1421,27 @@ export default function ExaminationListsPage() {
                   <TableBody>
                     {pagedRooms.length === 0 ? (
                       <TableRow><TableCell colSpan={6} sx={{ py: 6, textAlign: 'center', color: '#64748b' }}>No rooms found.</TableCell></TableRow>
-                    ) : pagedRooms.map((room) => {
+                    ) : pagedRooms.flatMap((room) => {
                       const allocs = room.allocations || [];
-                      const classNames = [...new Set(allocs.map((a) => a.className))];
+                      const classNames = [...new Set(allocs.map((a) => canonicalClassName(a, canonicalClassMap)))];
                       const count = allocs.length;
                       const status = count === 0 ? 'Empty' : count >= room.capacity ? 'Full' : 'Allocated';
                       const color = status === 'Full' ? 'success' : status === 'Allocated' ? 'warning' : 'default';
-                      return (
+                      const expanded = !!expandedRooms[room.id];
+                      const participation = classNames.map((c) => ({ name: c, count: allocs.filter((a) => canonicalClassName(a, canonicalClassMap) === c).length }))
+                        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+                      return [
                         <TableRow key={room.id} hover>
                           <TableCell>
                             <Typography sx={{ fontWeight: 700, color: NAVY }}>{room.roomName}</Typography>
                             <Typography sx={{ fontSize: '0.75rem', color: '#64748b' }}>{room.roomNumber || '—'}</Typography>
                           </TableCell>
-                          <TableCell sx={{ maxWidth: 360 }}>
-                            {classNames.length ? (
+                          <TableCell sx={{ maxWidth: 420 }}>
+                            {participation.length ? (
                               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
-                                {classNames.map((c) => (
-                                  <Box key={c} sx={{ px: 1, py: 0.25, borderRadius: 1, bgcolor: '#f8fafc', border: '1px solid #e2e8f0', fontSize: '0.74rem', color: '#334155', fontWeight: 600, lineHeight: 1.4, whiteSpace: 'nowrap' }}>
-                                    {c}
+                                {participation.map((p) => (
+                                  <Box key={p.name} sx={{ px: 1, py: 0.25, borderRadius: 1.25, bgcolor: '#eff6ff', border: '1px solid #bfdbfe', fontSize: '0.74rem', color: '#1e3a8a', fontWeight: 700, lineHeight: 1.4, whiteSpace: 'nowrap' }}>
+                                    {p.name}: {p.count}
                                   </Box>
                                 ))}
                               </Box>
@@ -1312,16 +1451,36 @@ export default function ExaminationListsPage() {
                           <TableCell>{room.capacity}</TableCell>
                           <TableCell><Chip size="small" label={status} color={color as any} /></TableCell>
                           <TableCell>
-                            <Stack direction="row" spacing={0.5}>
+                            <Stack direction="row" spacing={0.5} alignItems="center">
+                              <Button size="small" variant="text" onClick={() => setExpandedRooms((p) => ({ ...p, [room.id]: !p[room.id] }))} sx={{ textTransform: 'none', minWidth: 0, px: 0.75 }}>{expanded ? 'Hide' : 'Details'}</Button>
                               <IconButton size="small" title="View students" onClick={() => { setViewRoom(room); setRoomEditMode(false); setAddStudentIds([]); setAddStudentClassFilter(''); }}><VisibilityOutlinedIcon fontSize="small" /></IconButton>
                               <IconButton size="small" title="Print" onClick={() => printRooms([room], false)}><PrintOutlinedIcon fontSize="small" /></IconButton>
                               <IconButton size="small" title="Download PDF" onClick={() => void downloadRoomsPdf([room], false)}><DownloadOutlinedIcon fontSize="small" /></IconButton>
-                              <IconButton size="small" title="Export Excel" onClick={() => exportRoomsExcel([room], false)}><DownloadOutlinedIcon fontSize="small" /></IconButton>
-                              <IconButton size="small" title="Delete examination list" color="error" disabled={detail.status === 'PUBLISHED'} onClick={() => handleDeleteList(detail.id)}><DeleteOutlineIcon fontSize="small" /></IconButton>
                             </Stack>
                           </TableCell>
-                        </TableRow>
-                      );
+                        </TableRow>,
+                        <TableRow key={`${room.id}-detail`}>
+                          <TableCell colSpan={6} sx={{ py: 0, borderBottom: expanded ? undefined : 'none' }}>
+                            <Collapse in={expanded} timeout="auto" unmountOnExit>
+                              <Box sx={{ py: 1.5, px: 0.5 }}>
+                                <Typography sx={{ fontSize: '0.76rem', fontWeight: 800, color: NAVY, mb: 1 }}>Class Participation — {room.roomName}</Typography>
+                                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,1fr)', md: 'repeat(4,1fr)' }, gap: 1 }}>
+                                  {participation.map((p) => (
+                                    <Paper key={p.name} elevation={0} sx={{ p: 1, border: '1px solid #e2e8f0', borderRadius: 1.5, bgcolor: '#fbfdff' }}>
+                                      <Typography sx={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 700 }}>{p.name}</Typography>
+                                      <Typography sx={{ fontWeight: 800, color: NAVY }}>{p.count} student{p.count === 1 ? '' : 's'}</Typography>
+                                    </Paper>
+                                  ))}
+                                  <Paper elevation={0} sx={{ p: 1, border: '1px solid #bfdbfe', borderRadius: 1.5, bgcolor: '#eff6ff' }}>
+                                    <Typography sx={{ fontSize: '0.72rem', color: '#1d4ed8', fontWeight: 700 }}>Total</Typography>
+                                    <Typography sx={{ fontWeight: 800, color: '#1d4ed8' }}>{count} / {room.capacity}</Typography>
+                                  </Paper>
+                                </Box>
+                              </Box>
+                            </Collapse>
+                          </TableCell>
+                        </TableRow>,
+                      ];
                     })}
                   </TableBody>
                 </Table>
@@ -1394,6 +1553,16 @@ export default function ExaminationListsPage() {
                           setWizardRooms((prev) => prev.map((room) => room.isUniqueCapacity ? room : { ...room, capacity: v }));
                         }}
                         sx={{ width: 150 }} />
+                      <TextField size="small" type="number" label="Classes/streams per room" value={maxClassesPerRoom}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === '') { setMaxClassesPerRoom(''); return; }
+                          setMaxClassesPerRoom(Math.max(1, Math.floor(Number(v) || 1)));
+                        }}
+                        placeholder="No limit"
+                        helperText="Max classes/streams in each selected room"
+                        inputProps={{ min: 1, max: 50 }}
+                        sx={{ width: 210 }} />
                       <Button size="small" variant="outlined" onClick={() => setWizardRooms((prev) => prev.map((r) => ({ ...r, selected: true })))} sx={{ textTransform: 'none' }}>Select all</Button>
                       <Button size="small" variant="outlined" onClick={() => setWizardRooms((prev) => prev.map((r) => ({ ...r, selected: false })))} sx={{ textTransform: 'none' }}>Deselect all</Button>
                       <Button size="small" variant="contained" startIcon={<AddIcon />} sx={{ textTransform: 'none', bgcolor: NAVY }} onClick={() => {
@@ -1477,19 +1646,54 @@ export default function ExaminationListsPage() {
 
               {wizardStep === 2 && (
                 <Paper elevation={0} sx={{ p: 2.5, border: '1px solid #e2e8f0', borderRadius: 2 }}>
-                  <Typography sx={{ fontWeight: 700, color: NAVY, mb: 0.5 }}>Student Distribution Method</Typography>
-                  <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mb: 2 }}>Choose how students from participating classes are distributed across selected rooms. Students from the same class are never placed in the same room unless you confirm an exception later.</Typography>
+                  <Typography sx={{ fontWeight: 700, color: NAVY, mb: 0.5 }}>Student Distribution & Class Mixing</Typography>
+                  <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mb: 2 }}>
+                    Configure how students are distributed across rooms. The system respects room capacity and the maximum number of students from the same class allowed in one room.
+                  </Typography>
+                  <Box sx={{ mb: 2, p: 1.5, border: '1px solid #dbeafe', bgcolor: '#f8fbff', borderRadius: 2 }}>
+                    <Typography sx={{ fontSize: '0.78rem', fontWeight: 800, color: NAVY, mb: 0.75 }}>Room Allocation Rules</Typography>
+                    <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ md: 'flex-start' }}>
+                      <TextField
+                        size="small"
+                        type="number"
+                        label="Max students from same class in one room"
+                        value={maxSameClassPerRoom}
+                        onChange={(e) => setMaxSameClassPerRoom(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+                        inputProps={{ min: 1, max: 500 }}
+                        helperText="Room capacity still applies."
+                        sx={{ width: { xs: '100%', md: 320 } }}
+                      />
+                      <TextField
+                        size="small"
+                        type="number"
+                        label="Classes/streams per room"
+                        value={maxClassesPerRoom}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === '') { setMaxClassesPerRoom(''); return; }
+                          setMaxClassesPerRoom(Math.max(1, Math.floor(Number(v) || 1)));
+                        }}
+                        inputProps={{ min: 1, max: 50 }}
+                        placeholder="No limit"
+                        helperText="e.g. 2 means S1 A and S1 B can share a room. Leave empty for no limit."
+                        sx={{ width: { xs: '100%', md: 280 } }}
+                      />
+                    </Stack>
+                    <Typography sx={{ fontSize: '0.74rem', color: '#475569', mt: 1 }}>
+                      A class is a stream (S1 A, S1 B). A level without streams (S2) counts as one class. When rooms are full, remaining students are placed into remaining capacity where allowed.
+                    </Typography>
+                  </Box>
                   <RadioGroup value={distribution} onChange={(e) => setDistribution(e.target.value as ExaminationDistributionMethod)}>
                     <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderColor: distribution === 'KEEP_CLASS' ? NAVY : '#e2e8f0' }}>
-                      <FormControlLabel value="KEEP_CLASS" control={<Radio />} label={<Box><Typography sx={{ fontWeight: 700 }}>Class-balanced (sequential)</Typography><Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Fill rooms class by class while still keeping each class spread across rooms. Best when classes are small and you want a predictable order.</Typography></Box>} />
+                      <FormControlLabel value="KEEP_CLASS" control={<Radio />} label={<Box><Typography sx={{ fontWeight: 700 }}>Class-balanced distribution</Typography><Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Distribute students in a predictable class order while respecting the same-class limit per room and room capacity.</Typography></Box>} />
                     </Paper>
                     <Paper variant="outlined" sx={{ p: 1.5, borderColor: distribution === 'MIX_CLASSES' ? NAVY : '#e2e8f0' }}>
-                      <FormControlLabel value="MIX_CLASSES" control={<Radio />} label={<Box><Typography sx={{ fontWeight: 700 }}>Mix students from different classes</Typography><Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Rotate students from different classes and streams across rooms for the strongest mixing. Choose automatic or a fixed number of students per class block.</Typography></Box>} />
+                      <FormControlLabel value="MIX_CLASSES" control={<Radio />} label={<Box><Typography sx={{ fontWeight: 700 }}>Mix students from different classes</Typography><Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Intelligently rotate students across rooms to reduce same-class concentration while respecting the same-class limit and room capacity.</Typography></Box>} />
                       {distribution === 'MIX_CLASSES' ? (
                         <Box sx={{ pl: 4, pt: 1 }}>
                           <Stack direction={{ xs: 'column', sm: 'row' } as any} spacing={2} alignItems={{ sm: 'center' }}>
                             <FormControlLabel control={<Radio checked={mixMode === 'AUTO'} onChange={() => setMixMode('AUTO')} />} label="Automatic best distribution" />
-                            <FormControlLabel control={<Radio checked={mixMode === 'CUSTOM'} onChange={() => setMixMode('CUSTOM')} />} label="Custom mixing quantity per class" />
+                            <FormControlLabel control={<Radio checked={mixMode === 'CUSTOM'} onChange={() => setMixMode('CUSTOM')} />} label="Custom mixing quantity per class block" />
                             {mixMode === 'CUSTOM' ? (
                               <TextField size="small" type="number" label="Students per class block" value={mixQuantity} onChange={(e) => setMixQuantity(Math.max(1, Number(e.target.value) || 1))} sx={{ width: 220 }} />
                             ) : null}
@@ -1518,6 +1722,9 @@ export default function ExaminationListsPage() {
                       </Typography>
                       <Typography sx={{ fontSize: '0.82rem', color: '#334155', mt: 0.5 }}>
                         Method: {distribution === 'KEEP_CLASS' ? 'Class-balanced (sequential)' : mixMode === 'AUTO' ? 'Mix classes (automatic best distribution)' : `Mix classes (${mixQuantity} per class block)`}
+                      </Typography>
+                      <Typography sx={{ fontSize: '0.82rem', color: '#334155', mt: 0.25 }}>
+                        Max same class per room: <b>{maxSameClassPerRoom}</b> · Classes/streams per room: <b>{maxClassesPerRoom === '' ? 'No limit' : maxClassesPerRoom}</b>
                       </Typography>
                     </Box>
                     <Box sx={{ p: 1.5, bgcolor: '#fff', border: '1px solid #e2e8f0', borderRadius: 2, gridColumn: { md: '1 / -1' } }}>
@@ -1567,24 +1774,38 @@ export default function ExaminationListsPage() {
       </Dialog>
 
       <Dialog open={Boolean(viewRoom)} onClose={() => { setViewRoom(null); setRoomEditMode(false); setAddStudentIds([]); setAddStudentClassFilter(''); }} fullWidth maxWidth="lg" PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
-        <Box sx={{ px: 3, py: 2.5, borderBottom: '1px solid #e2e8f0', bgcolor: '#fff' }}>
+        <Box sx={{ px: { xs: 2, sm: 3 }, pt: { xs: 2, sm: 2.5 }, pb: 0, borderBottom: '1px solid #e2e8f0', bgcolor: '#fff' }}>
           <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" spacing={1.5} alignItems={{ xs: 'flex-start', md: 'center' }}>
             <Box>
               <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '1.2rem' }}>Examination Room List</Typography>
               <Typography sx={{ fontSize: '0.82rem', color: '#64748b', mt: 0.25 }}>
-                {detail?.name || 'Examination List'} • {detail?.academicYear} {detail?.term}
+                {detail?.name || 'Examination List'} · {detail?.academicYear} {detail?.term}{viewRoom ? ` · ${viewRoom.roomName}` : ''}
               </Typography>
             </Box>
-            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-              <Chip size="small" label={detail?.status || '—'} color={detail?.status === 'PUBLISHED' ? 'success' : detail?.status === 'GENERATED' ? 'primary' : 'default'} />
-              {viewRoom && detail ? <Button size="small" variant={roomEditMode ? 'contained' : 'outlined'} onClick={async () => { const next = !roomEditMode; setRoomEditMode(next); if (next && detail) await loadAvailableStudentsForRoom(detail.id); }} sx={{ textTransform: 'none', borderRadius: 2 }}>{roomEditMode ? 'Done Editing' : 'Edit Room'}</Button> : null}
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+              <Chip size="small" label={detail?.status || '-'} color={detail?.status === 'PUBLISHED' ? 'success' : detail?.status === 'GENERATED' ? 'primary' : 'default'} />
+              {viewRoom ? <Chip size="small" variant="outlined" label={`${(viewRoom.allocations || []).length}/${viewRoom.capacity} students`} /> : null}
             </Stack>
           </Stack>
+          <Tabs
+            value={roomEditMode ? 'edit' : 'detail'}
+            onChange={async (_, v) => {
+              const next = v === 'edit';
+              setRoomEditMode(next);
+              if (next && detail) await loadAvailableStudentsForRoom(detail.id);
+            }}
+            sx={{ mt: 1.5, minHeight: 40, '& .MuiTab-root': { textTransform: 'none', fontWeight: 700, minHeight: 40 } }}
+          >
+            <Tab value="detail" label="Room Detail" />
+            <Tab value="edit" label="Edit Room" disabled={detail?.status === 'PUBLISHED'} />
+          </Tabs>
         </Box>
-        <DialogContent sx={{ px: 3, py: 2.5, bgcolor: '#f8fafc' }}>
+        <DialogContent sx={{ px: { xs: 1.5, sm: 3 }, py: { xs: 1.5, sm: 2.5 }, bgcolor: '#f8fafc' }}>
           {viewRoom && detail ? (() => {
+            const classMap = buildCanonicalClassMap(detail);
             const allocs = viewRoom.allocations || [];
-            const classes = [...new Set(allocs.map((a) => a.className))].filter(Boolean);
+            const classOf = (a: any) => canonicalClassName(a, classMap);
+            const classes = [...new Set(allocs.map(classOf))].filter(Boolean);
             const examFrom = detail.startDate || detail.examinationTimetable?.startDate;
             const examTo = detail.endDate || detail.examinationTimetable?.endDate;
             const fmt = (v?: string | null) => v ? new Date(v).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
@@ -1610,12 +1831,65 @@ export default function ExaminationListsPage() {
                     </Box>
                     <Box><Typography sx={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Academic Year / Term</Typography><Typography sx={{ fontWeight: 600 }}>{detail.academicYear} / {detail.term}</Typography></Box>
                   </Box>
-                  <Box sx={{ mt: 1.5 }}>
-                    <Typography sx={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase', mb: 0.5 }}>Classes in this room</Typography>
-                    <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
-                      {classes.length ? classes.map((c) => <Chip key={c} size="small" label={c} sx={{ bgcolor: '#eef2ff', color: NAVY }} />) : <Typography sx={{ fontSize: '0.82rem', color: '#64748b' }}>—</Typography>}
-                    </Stack>
-                  </Box>
+                  {!roomEditMode ? (() => {
+                    const byClass = new Map<string, number>();
+                    const byLevel = new Map<string, number>();
+                    for (const a of allocs) {
+                      const label = classOf(a);
+                      byClass.set(label, (byClass.get(label) || 0) + 1);
+                      const level = classLevelFromLabel(label);
+                      byLevel.set(level, (byLevel.get(level) || 0) + 1);
+                    }
+                    const classRows = [...byClass.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }));
+                    const levelRows = [...byLevel.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }));
+                    const pct = (n: number) => (allocs.length ? Math.round((n / allocs.length) * 100) : 0);
+                    const renderRows = (rows: Array<[string, number]>, accent: string, soft: string, track: string) => (
+                      <Stack spacing={0.75}>
+                        {rows.length ? rows.map(([label, count]) => (
+                          <Box key={label} sx={{ px: 1.1, py: 0.9, borderRadius: 2, bgcolor: soft, border: `1px solid ${track}` }}>
+                            <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                              <Typography noWrap sx={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', minWidth: 0 }}>{label}</Typography>
+                              <Chip size="small" label={String(count)} sx={{ bgcolor: '#fff', color: accent, fontWeight: 800, minWidth: 34 }} />
+                            </Stack>
+                            <Box sx={{ mt: 0.75, height: 6, borderRadius: 999, bgcolor: '#e2e8f0', overflow: 'hidden' }}>
+                              <Box sx={{ height: '100%', width: `${pct(count)}%`, borderRadius: 999, bgcolor: accent }} />
+                            </Box>
+                          </Box>
+                        )) : <Typography sx={{ fontSize: '0.82rem', color: '#64748b' }}>No students allocated.</Typography>}
+                      </Stack>
+                    );
+                    return (
+                      <Box sx={{ mt: 2 }}>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} spacing={1} sx={{ mb: 1.25 }}>
+                          <Box>
+                            <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: { xs: '0.95rem', sm: '1.05rem' } }}>Room Class Distribution</Typography>
+                            <Typography sx={{ fontSize: '0.76rem', color: '#64748b' }}>Accurate live counts from this room's allocations.</Typography>
+                          </Box>
+                          <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                            <Chip size="small" label={`${allocs.length} students`} sx={{ bgcolor: '#e0e7ff', color: NAVY, fontWeight: 700 }} />
+                            <Chip size="small" label={`${classRows.length} classes`} sx={{ bgcolor: '#e0f2fe', color: '#0369a1', fontWeight: 700 }} />
+                            <Chip size="small" label={`${levelRows.length} levels`} sx={{ bgcolor: '#ccfbf1', color: '#0f766e', fontWeight: 700 }} />
+                          </Stack>
+                        </Stack>
+                        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 1.5 }}>
+                          <Paper elevation={0} sx={{ p: { xs: 1.25, sm: 1.5 }, borderRadius: 2.5, border: '1px solid #dbeafe', background: 'linear-gradient(180deg,#ffffff 0%,#f8fbff 100%)' }}>
+                            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                              <Typography sx={{ fontSize: '0.76rem', fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>By Class / Stream</Typography>
+                              <Chip size="small" label="Students" sx={{ bgcolor: '#eff6ff', color: '#1d4ed8', fontWeight: 700, height: 22 }} />
+                            </Stack>
+                            {renderRows(classRows, '#2563eb', '#f8fbff', '#dbeafe')}
+                          </Paper>
+                          <Paper elevation={0} sx={{ p: { xs: 1.25, sm: 1.5 }, borderRadius: 2.5, border: '1px solid #99f6e4', background: 'linear-gradient(180deg,#ffffff 0%,#f0fdfa 100%)' }}>
+                            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                              <Typography sx={{ fontSize: '0.76rem', fontWeight: 800, color: '#0f766e', textTransform: 'uppercase', letterSpacing: '0.04em' }}>By Class Level Total</Typography>
+                              <Chip size="small" label="Students" sx={{ bgcolor: '#ecfdf5', color: '#0f766e', fontWeight: 700, height: 22 }} />
+                            </Stack>
+                            {renderRows(levelRows, '#0f766e', '#f0fdfa', '#99f6e4')}
+                          </Paper>
+                        </Box>
+                      </Box>
+                    );
+                  })() : null}
                 </Paper>
 
                 {roomEditMode && detail.status !== 'PUBLISHED' ? (() => {
@@ -1701,7 +1975,7 @@ export default function ExaminationListsPage() {
                   const groups: Array<{ className: string; students: typeof allocs }> = [];
                   const gmap = new Map<string, { className: string; students: typeof allocs }>();
                   for (const a of allocs) {
-                    const k = a.className || '—';
+                    const k = classOf(a);
                     if (!gmap.has(k)) { const g = { className: k, students: [] as typeof allocs }; gmap.set(k, g); groups.push(g); }
                     gmap.get(k)!.students.push(a);
                   }
@@ -1749,7 +2023,7 @@ export default function ExaminationListsPage() {
                                     </Stack>
                                   </TableCell>
                                   <TableCell>
-                                    <Chip size="small" label={a.className} sx={{ bgcolor: `${accent}12`, color: accent, fontWeight: 700, fontSize: '0.72rem' }} />
+                                    <Chip size="small" label={classOf(a)} sx={{ bgcolor: `${accent}12`, color: accent, fontWeight: 700, fontSize: '0.72rem' }} />
                                   </TableCell>
                                   {detail.status !== 'PUBLISHED' ? (
                                     <TableCell>
@@ -2043,7 +2317,7 @@ export default function ExaminationListsPage() {
             <Box>
               <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '1.1rem' }}>Intelligent Room Allocation</Typography>
               <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mt: 0.25 }}>
-                Strict mixing could not place every student without putting two students of the same class in one room. Review the remaining students and apply a safe fix.
+                Allocation could not place every student within the configured room rules. Review the analysis, remaining-capacity plan, and apply a safe fix.
               </Typography>
             </Box>
           </Stack>
@@ -2086,6 +2360,8 @@ export default function ExaminationListsPage() {
                   ['Largest level', `${String(collisionReport.largestClassLevel.key || '-').toUpperCase()} (${collisionReport.largestClassLevel.count})`],
                   ['Largest class', collisionReport.largestClass ? `${collisionReport.largestClass.name} (${collisionReport.largestClass.count})` : '-'],
                   ['Min. exceptions', collisionReport.minimumExceptionStudents],
+                  ['Same-class limit', collisionReport.maxSameClassPerRoom ?? maxSameClassPerRoom],
+                  ['Classes/room limit', collisionReport.maxClassesPerRoom ?? (maxClassesPerRoom === '' ? 'No limit' : maxClassesPerRoom)],
                 ].map(([label, value]) => (
                   <Paper key={String(label)} elevation={0} sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}>
                     <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>{label}</Typography>
@@ -2130,6 +2406,36 @@ export default function ExaminationListsPage() {
                   <Typography sx={{ fontSize: '0.78rem', color: '#166534', mt: 0.5 }}>
                     {collisionPreview.totalStudents} students allocated across {collisionPreview.rooms.length} rooms. Exceptions: {collisionPreview.exceptionCount}.
                   </Typography>
+                  {(collisionPreview as any)?.allocationMeta?.overflowNote ? (
+                    <Alert severity="warning" sx={{ mt: 1, borderRadius: 1.5 }}>{(collisionPreview as any).allocationMeta.overflowNote}</Alert>
+                  ) : null}
+                </Paper>
+              ) : null}
+
+              {collisionReport.remainingCapacityPlan?.length ? (
+                <Paper elevation={0} sx={{ p: 1.75, border: '1px solid #c7d2fe', borderRadius: 2, bgcolor: '#eef2ff' }}>
+                  <Typography sx={{ fontSize: '0.85rem', fontWeight: 800, color: NAVY }}>Remaining-capacity placement plan</Typography>
+                  <Typography sx={{ fontSize: '0.78rem', color: '#475569', mt: 0.5, mb: 1.25 }}>
+                    Where remaining students can fit in existing room capacity. Use Intelligent Auto-Fix or Allow Exceptions & Generate to save a placement.
+                  </Typography>
+                  <Box sx={{ display: 'grid', gap: 1 }}>
+                    {collisionReport.remainingCapacityPlan.filter((r) => r.canTake > 0).map((r) => (
+                      <Box key={r.roomKey} sx={{ p: 1.25, border: '1px solid #c7d2fe', borderRadius: 1.5, bgcolor: '#fff' }}>
+                        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: r.suggestedStudents?.length ? 0.75 : 0 }}>
+                          <Typography sx={{ fontWeight: 700, fontSize: '0.82rem', color: NAVY }}>{r.roomName}</Typography>
+                          <Chip size="small" label={`Can take ${r.canTake} · ${r.remaining} seat(s) left`} sx={{ bgcolor: '#dbeafe', color: '#1d4ed8', fontWeight: 700 }} />
+                        </Stack>
+                        {r.suggestedStudents?.length ? (
+                          <Typography sx={{ fontSize: '0.74rem', color: '#475569' }}>
+                            {r.suggestedStudents.slice(0, 8).map((s) => `${s.studentName} (${s.className})`).join(', ')}{r.suggestedStudents.length > 8 ? ` +${r.suggestedStudents.length - 8} more` : ''}
+                          </Typography>
+                        ) : null}
+                      </Box>
+                    ))}
+                    {!collisionReport.remainingCapacityPlan.some((r) => r.canTake > 0) ? (
+                      <Typography sx={{ fontSize: '0.78rem', color: '#64748b' }}>No remaining capacity can take the unplaced students with current rules. Add rooms/capacity or adjust limits.</Typography>
+                    ) : null}
+                  </Box>
                 </Paper>
               ) : null}
 

@@ -16,6 +16,8 @@ export const api = axios.create({
     'Content-Type': 'application/json',
   },
   withCredentials: false,
+  // Without a timeout a hung upstream leaves the UI spinning forever.
+  timeout: 20000,
 });
 
 function isPreAuthRoute(url?: string): boolean {
@@ -77,10 +79,33 @@ api.interceptors.request.use(async (config) => {
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const originalRequest = error.config;
+    const originalRequest = error.config as
+      | (typeof error.config & { _netRetry?: boolean })
+      | undefined;
+
+    // Transient connection resets (nginx/HTTP2 stream reset, wifi blip) are
+    // retried once for idempotent requests before surfacing to the page.
+    const isNetworkError =
+      error.code === 'ERR_NETWORK' ||
+      error.code === 'ECONNABORTED' ||
+      error.code === 'ETIMEDOUT' ||
+      (typeof error.message === 'string' && error.message.includes('Network Error'));
+    const method = String(originalRequest?.method ?? 'get').toLowerCase();
+
+    if (
+      isNetworkError &&
+      originalRequest &&
+      !originalRequest._netRetry &&
+      (method === 'get' || method === 'head')
+    ) {
+      originalRequest._netRetry = true;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return api(originalRequest);
+    }
 
     if (
       error.response?.status === 401 &&
+      originalRequest &&
       !originalRequest._retry &&
       !isPreAuthRoute(originalRequest.url)
     ) {

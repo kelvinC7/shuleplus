@@ -1,5 +1,5 @@
 ﻿import { Response, NextFunction } from 'express';
-import { AuthenticatedRequest } from '../middleware/auth.middleware';
+import { AuthenticatedRequest, hasAcademicPublishRole } from '../middleware/auth.middleware';
 import { examinationInvigilatorService } from '../services/examination-invigilator.service';
 
 function org(req: AuthenticatedRequest) {
@@ -96,8 +96,34 @@ export class ExaminationInvigilatorController {
 
   async markAttendance(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
-      const actor = { id: (req as any).user?.id || (req as any).user?.userId, name: (req as any).user?.name || (req as any).user?.email };
+      const user = (req as any).user;
+      const actor = {
+        id: user?.id || user?.userId,
+        name: user?.name || user?.email,
+        role: Array.isArray(user?.roles) ? user.roles[0] : user?.role,
+        canManualOverride: hasAcademicPublishRole(user),
+      };
       const data = await examinationInvigilatorService.markExamAttendance(org(req), actor, req.body);
+      res.json({ success: true, data });
+    } catch (e) { next(e); }
+  }
+
+  async reportIssue(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const user = (req as any).user;
+      const reporter = {
+        id: user?.id || user?.userId || user?.sub,
+        name: user?.name || user?.email,
+        role: Array.isArray(user?.roles) ? user.roles[0] : user?.role || null,
+      };
+      const data = await examinationInvigilatorService.reportExamAttendanceIssue(org(req), reporter, req.body);
+      res.status(201).json({ success: true, data });
+    } catch (e) { next(e); }
+  }
+
+  async listIssues(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const data = await examinationInvigilatorService.listExamAttendanceIssues(org(req), req.query);
       res.json({ success: true, data });
     } catch (e) { next(e); }
   }

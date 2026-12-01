@@ -226,6 +226,20 @@ export default function OrganizationAdminDashboard() {
               <div key={i} className="h-36 animate-pulse rounded-xl border border-border bg-white sm:h-40" />
             ))}
           </div>
+        ) : error ? (
+          <div className="rounded-xl border border-dashed border-border bg-white px-4 py-10 text-center">
+            <p className="text-sm font-medium text-navy">Modules could not be loaded</p>
+            <p className="mt-1 text-xs text-muted">
+              Retry, or sign out and sign in again so the browser gets a fresh access token.
+            </p>
+            <button
+              type="button"
+              onClick={() => void loadModules()}
+              className="mt-3 text-sm font-semibold text-primary hover:underline"
+            >
+              Retry loading modules
+            </button>
+          </div>
         ) : modules.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border bg-white px-4 py-10 text-center">
             <p className="text-sm font-medium text-navy">No modules yet</p>

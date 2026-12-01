@@ -331,6 +331,9 @@ rm -f /etc/nginx/sites-enabled/teachers.conf
 
 echo ""
 echo "Testing Nginx config..."
+if [ -f "$REPO/scripts/ensure-nginx-tuning.sh" ]; then
+  bash "$REPO/scripts/ensure-nginx-tuning.sh" || echo "WARN: nginx tuning script failed"
+fi
 nginx -t && systemctl reload nginx && echo "Nginx reloaded successfully."
 
 echo ""

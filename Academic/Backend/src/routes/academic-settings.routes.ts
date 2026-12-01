@@ -20,5 +20,11 @@ router.get('/report-analysis', (req, res, next) =>
 router.put('/report-analysis', requireAcademicPublishAccess, (req, res, next) =>
   academicSettingsController.saveReportAnalysisSettings(req, res, next)
 );
+router.get('/examination-allocation', (req, res, next) =>
+  academicSettingsController.getExaminationAllocationSettings(req, res, next)
+);
+router.put('/examination-allocation', requireAcademicPublishAccess, (req, res, next) =>
+  academicSettingsController.saveExaminationAllocationSettings(req, res, next)
+);
 
 export default router;

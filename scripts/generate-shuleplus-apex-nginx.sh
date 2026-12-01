@@ -59,6 +59,8 @@ ${PROXY_NEXT}
 
     location ^~ /uploads/ {
         proxy_pass http://127.0.0.1:${AUTH_API_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -68,6 +70,12 @@ ${PROXY_NEXT}
 
     location ^~ /api/ {
         proxy_pass http://127.0.0.1:${AUTH_API_PORT};
+        # Talk HTTP/1.1 to auth-api and do not force "Connection: close".
+        # With the HTTP/1.0 default nginx tore down the upstream socket after
+        # every response, which surfaces in browsers as ERR_CONNECTION_CLOSED
+        # when the dashboard fires many API calls at once.
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -83,5 +91,12 @@ ${PROXY_NEXT}
 EOF
 
 ln -sf "$CONF" /etc/nginx/sites-enabled/shuleplus-auth.conf
+
+# Keep HTTP-level tuning (large Authorization headers, server_names_hash) in
+# conf.d so regenerating this vhost never drops it.
+if [ -f "$REPO/scripts/ensure-nginx-tuning.sh" ]; then
+  bash "$REPO/scripts/ensure-nginx-tuning.sh" || echo "WARN: nginx tuning script failed"
+fi
+
 nginx -t && systemctl reload nginx
 echo "Wrote $CONF (apex → auth-web:${AUTH_WEB_PORT}, /api + /uploads → auth-api:${AUTH_API_PORT})"

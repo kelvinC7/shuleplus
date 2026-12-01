@@ -777,6 +777,47 @@ router.post('/examinations/attendance', async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
+router.get('/examinations/attendance/issues', async (req, res) => {
+  try {
+    const organizationId = orgId(req);
+    const t = teacher(req);
+    if (!organizationId || !t?.id) return res.status(401).json({ success: false, message: 'Unauthorized' });
+    const payload = await serviceFetch(env.ACADEMIC_API_URL, '/service/examination-attendance/issues', {
+      query: {
+        organizationId,
+        examinationListId: req.query.examinationListId,
+        roomId: req.query.roomId,
+        examDate: req.query.examDate,
+        session: req.query.session,
+        sessionCode: req.query.sessionCode,
+        studentId: req.query.studentId,
+        page: req.query.page,
+        limit: req.query.limit,
+      },
+    });
+    send(res, unwrap(payload));
+  } catch (err) { fail(res, err); }
+});
+
+router.post('/examinations/attendance/issues', async (req, res) => {
+  try {
+    const organizationId = orgId(req);
+    const t = teacher(req);
+    if (!organizationId || !t?.id) return res.status(401).json({ success: false, message: 'Unauthorized' });
+    const payload = await serviceFetch(env.ACADEMIC_API_URL, '/service/examination-attendance/issues', {
+      method: 'POST',
+      query: { organizationId },
+      body: {
+        ...(req.body || {}),
+        reportedByUserId: t.id,
+        reportedByName: t.name || t.email || '',
+        reportedByRole: req.user?.role || (Array.isArray(req.user?.roles) ? req.user.roles[0] : null) || 'teacher',
+      },
+    });
+    send(res, unwrap(payload), 201);
+  } catch (err) { fail(res, err); }
+});
+
 const ACADEMIC_MODULE_SLUGS = ['academic', 'academic-1', 'academics'];
 
 async function resolveAcademicPreferenceSlug(authorization) {

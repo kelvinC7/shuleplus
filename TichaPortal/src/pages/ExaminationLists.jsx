@@ -35,14 +35,11 @@ import EventNoteOutlinedIcon from '@mui/icons-material/EventNoteOutlined';
 import MeetingRoomOutlinedIcon from '@mui/icons-material/MeetingRoomOutlined';
 import UpcomingOutlinedIcon from '@mui/icons-material/UpcomingOutlined';
 import TaskAltOutlinedIcon from '@mui/icons-material/TaskAltOutlined';
-import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
-import CancelOutlinedIcon from '@mui/icons-material/CancelOutlined';
-import AccessTimeOutlinedIcon from '@mui/icons-material/AccessTimeOutlined';
-import AssignmentLateOutlinedIcon from '@mui/icons-material/AssignmentLateOutlined';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useTheme } from '@mui/material/styles';
 import { useTpToast } from '../components/TpToast.jsx';
-import { fetchMyExaminationInvigilatorAssignments, fetchExaminationAttendance, fetchSchoolProfile, markExaminationAttendance } from '../services/teacherPortalApi';
+import ExamAttendanceConsole from '../components/ExamAttendanceConsole.jsx';
+import { fetchMyExaminationInvigilatorAssignments, fetchSchoolProfile } from '../services/teacherPortalApi';
 import { API_BASE_URL } from '../services/api';
 
 const NAVY = '#000435';
@@ -173,11 +170,7 @@ export default function ExaminationLists() {
   const [selected, setSelected] = useState(null);
   const [tab, setTab] = useState(0);
   const [attRoomKey, setAttRoomKey] = useState('');
-  const [attLoading, setAttLoading] = useState(false);
-  const [attData, setAttData] = useState(null);
-  const [attOpen, setAttOpen] = useState(false);
-  const [attSaving, setAttSaving] = useState(false);
-  const [attError, setAttError] = useState('');
+  const [attOption, setAttOption] = useState(null);
   const [schoolProfile, setSchoolProfile] = useState(null);
   const theme = useTheme();
   const fullScreenDialog = useMediaQuery(theme.breakpoints.down('md'));
@@ -434,44 +427,6 @@ export default function ExaminationLists() {
     w.document.close(); w.focus();
     setTimeout(() => w.print(), 350);
   }
-  function withinExamWindow(att) {
-    if (!att) return false;
-    const today = nowKey();
-    if (String(att.examDate).slice(0,10) !== today) return false;
-    const [sh,sm] = String(att.startTime || (att.session==='MORNING'?'08:00':'14:00')).split(':').map(Number);
-    const [eh,em] = String(att.endTime || (att.session==='MORNING'?'10:00':'16:00')).split(':').map(Number);
-    const now = new Date();
-    const mins = now.getHours()*60 + now.getMinutes();
-    return mins >= (sh||0)*60+(sm||0) && mins <= (eh||0)*60+(em||0);
-  }
-
-  async function openAttendance(opt) {
-    setAttError(''); setAttLoading(true); setAttOpen(true); setAttData(null);
-    try {
-      const data = await fetchExaminationAttendance({ examinationListId: opt.examinationListId, roomId: opt.roomId, examDate: opt.examDate, session: opt.session, sessionCode: opt.sessionCode });
-      const students = (data?.students || []).map((s) => ({ ...s, status: s.status || 'PRESENT' }));
-      const submitted = !!(data?.submitted || data?.isSubmitted || data?.locked || data?.attendanceSubmitted);
-      setAttData({ ...data, submitted, students });
-    } catch (e) {
-      setAttError(e?.response?.data?.message || e?.message || 'Failed to load attendance');
-    } finally { setAttLoading(false); }
-  }
-
-  async function saveAttendance() {
-    if (!attData) return;
-    setAttSaving(true); setAttError('');
-    try {
-      const payload = { examinationListId: attData.examinationListId, roomId: attData.roomId, examDate: attData.examDate, session: attData.session, sessionCode: attData.sessionCode, records: (attData.students || []).map((s) => ({ studentId: s.studentId, status: s.status || 'PRESENT', notes: s.notes || '' })) };
-      const saved = await markExaminationAttendance(payload);
-      setAttData({ ...(saved || attData), submitted: true, students: (saved?.students || attData.students || []).map((s) => ({ ...s, status: s.status || 'PRESENT' })) });
-      toast.success('Attendance saved successfully.');
-    } catch (e) {
-      const msg = e?.response?.data?.message || e?.message || 'Failed to save attendance';
-      setAttError(msg);
-      toast.error(msg);
-    } finally { setAttSaving(false); }
-  }
-
   return (
     <Box sx={{ p: { xs: 1.5, md: 2.5 } }}>
       <Stack spacing={2}>
@@ -542,12 +497,12 @@ export default function ExaminationLists() {
             <Stack direction={{ xs:'column', md:'row' }} spacing={1.5} alignItems={{ md:'center' }}>
               <FormControl size="small" sx={{ minWidth: 360, flex: 1 }}>
                 <InputLabel>Assigned Room / Session</InputLabel>
-                <Select label="Assigned Room / Session" value={attRoomKey} onChange={(e)=>setAttRoomKey(e.target.value)}>
+                <Select label="Assigned Room / Session" value={attRoomKey} onChange={(e)=>{ const key = e.target.value; setAttRoomKey(key); const opt = attendanceOptions.find((o)=>o.key===key); if(opt) setAttOption(opt); }}>
                   <MenuItem value="">Select room/session...</MenuItem>
                   {attendanceOptions.map((o) => <MenuItem key={o.key} value={o.key}>{fmtDate(o.examDate)} · {o.sessionName} · {o.roomName} · {o.examCode}/{o.listCode}</MenuItem>)}
                 </Select>
               </FormControl>
-              <Button variant="contained" disabled={!attRoomKey} onClick={() => { const opt = attendanceOptions.find((o)=>o.key===attRoomKey); if(opt) openAttendance(opt); }} sx={{ textTransform:'none', bgcolor:'#059669', color:'#fff', fontWeight:700, px:2.5, boxShadow:'0 6px 16px rgba(5,150,105,0.28)', '&:hover':{ bgcolor:'#047857' }, '&.Mui-disabled':{ bgcolor:'#cbd5e1', color:'#64748b' } }}>Open Attendance</Button>
+              <Button variant="contained" disabled={!attRoomKey} onClick={() => { const opt = attendanceOptions.find((o)=>o.key===attRoomKey); if(opt) setAttOption(opt); }} sx={{ textTransform:'none', bgcolor:'#059669', color:'#fff', fontWeight:700, px:2.5, boxShadow:'0 6px 16px rgba(5,150,105,0.28)', '&:hover':{ bgcolor:'#047857' }, '&.Mui-disabled':{ bgcolor:'#cbd5e1', color:'#64748b' } }}>Open Attendance</Button>
             </Stack>
           </Paper>
         ) : null}
@@ -687,93 +642,11 @@ export default function ExaminationLists() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={attOpen} onClose={() => !attSaving && setAttOpen(false)} fullWidth maxWidth="md" PaperProps={{ sx: { borderRadius: { xs: 2, sm: 3 }, width: '100%', m: { xs: 1, sm: 2 } } }}>
-        <DialogTitle sx={{ pr: 6 }}>
-          <Typography sx={{ fontWeight: 800, color: NAVY }}>Exam Attendance</Typography>
-          {attData ? <Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>{attData.roomName} · {fmtDate(attData.examDate)} · {attData.sessionName || (attData.session === 'MORNING' ? 'Morning' : 'Afternoon')} ({attData.startTime}-{attData.endTime})</Typography> : null}
-          <IconButton onClick={() => !attSaving && setAttOpen(false)} sx={{ position: 'absolute', right: 8, top: 8 }}><CloseIcon /></IconButton>
-        </DialogTitle>
-        <DialogContent dividers>
-          {attLoading ? <Box sx={{ py: 4, display:'grid', placeItems:'center' }}><CircularProgress /></Box> : null}
-          {attError ? <Alert severity="error" sx={{ mb: 2 }}>{attError}</Alert> : null}
-          {attData ? (
-            <Stack spacing={2}>
-              <Alert severity={attData?.submitted ? 'info' : (withinExamWindow(attData) ? 'success' : 'warning')}>
-                {attData?.submitted
-                  ? 'Attendance has been submitted and is now locked.'
-                  : (withinExamWindow(attData) ? 'Mark attendance for each student, then save. After saving, attendance cannot be edited.' : `Attendance is allowed only during exam time: ${attData.examDate} ${attData.startTime}-${attData.endTime}. Current time is outside this window.`)}
-              </Alert>
-              <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 420 }}>
-                <Table size="small" stickyHeader>
-                  <TableHead><TableRow>{['No.','Student ID','Student Name','Class','Status'].map((h)=><TableCell key={h} sx={{ fontWeight: 800, fontSize: '0.72rem', textTransform: 'uppercase' }}>{h}</TableCell>)}</TableRow></TableHead>
-                  <TableBody>
-                    {(attData.students||[]).map((s, i) => (
-                      <TableRow key={s.studentId} hover>
-                        <TableCell>{i+1}</TableCell>
-                        <TableCell>{s.studentCode || '—'}</TableCell>
-                        <TableCell sx={{ fontWeight: 600 }}>{s.studentName}</TableCell>
-                        <TableCell>{s.className || '—'}</TableCell>
-                        <TableCell>
-                          {(() => {
-                            const locked = !!attData?.submitted;
-                            const disabled = !withinExamWindow(attData) || attSaving || locked;
-                            const current = s.status || 'PRESENT';
-                            const opts = [
-                              { value: 'PRESENT', label: 'Present', icon: <CheckCircleOutlinedIcon sx={{ fontSize: 18 }} />, color: '#059669', bg: '#ecfdf5', border: '#a7f3d0' },
-                              { value: 'ABSENT', label: 'Absent', icon: <CancelOutlinedIcon sx={{ fontSize: 18 }} />, color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
-                              { value: 'LATE', label: 'Late', icon: <AccessTimeOutlinedIcon sx={{ fontSize: 18 }} />, color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
-                              { value: 'EXCUSED', label: 'Excused', icon: <AssignmentLateOutlinedIcon sx={{ fontSize: 18 }} />, color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
-                            ];
-                            return (
-                              <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
-                                {opts.map((o) => {
-                                  const active = current === o.value;
-                                  return (
-                                    <Button
-                                      key={o.value}
-                                      size="small"
-                                      variant={active ? 'contained' : 'outlined'}
-                                      disabled={disabled}
-                                      onClick={() => setAttData((prev) => ({ ...prev, students: prev.students.map((x) => x.studentId === s.studentId ? { ...x, status: o.value } : x) }))}
-                                      startIcon={o.icon}
-                                      sx={{
-                                        textTransform: 'none',
-                                        borderRadius: 2,
-                                        minWidth: 0,
-                                        px: 1.25,
-                                        py: 0.5,
-                                        fontSize: '0.74rem',
-                                        fontWeight: 700,
-                                        color: active ? '#fff' : o.color,
-                                        bgcolor: active ? o.color : o.bg,
-                                        borderColor: active ? o.color : o.border,
-                                        boxShadow: active ? `0 4px 12px ${o.color}33` : 'none',
-                                        '&:hover': { bgcolor: active ? o.color : o.bg, borderColor: o.color },
-                                        '&.Mui-disabled': { color: active ? '#fff' : '#94a3b8', bgcolor: active ? `${o.color}99` : '#f8fafc', borderColor: '#e2e8f0' },
-                                      }}
-                                    >
-                                      {o.label}
-                                    </Button>
-                                  );
-                                })}
-                              </Stack>
-                            );
-                          })()}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                    {!attData.students?.length ? <TableRow><TableCell colSpan={5} sx={{ py:3, textAlign:'center', color:'#64748b' }}>No students found for this room.</TableCell></TableRow> : null}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            </Stack>
-          ) : null}
-        </DialogContent>
-        <DialogActions sx={{ px: 3, py: 1.5 }}>
-          <Button onClick={() => !attSaving && setAttOpen(false)} sx={{ textTransform:'none' }}>Close</Button>
-          <Button variant="contained" disabled={!attData || attLoading || attSaving || !withinExamWindow(attData) || !!attData?.submitted} onClick={() => void saveAttendance()} sx={{ textTransform:'none', bgcolor: attData?.submitted ? '#94a3b8' : NAVY }}>{attSaving ? 'Saving...' : (attData?.submitted ? 'Submitted' : 'Save Attendance')}</Button>
-        </DialogActions>
-      </Dialog>
+      <ExamAttendanceConsole
+        open={!!attOption}
+        option={attOption}
+        onClose={() => setAttOption(null)}
+      />
     </Box>
   );
 }

@@ -13,14 +13,44 @@ export function templateTermMatchesSession(templateTerm, sessionTerm) {
   return false;
 }
 
+const LEVEL_ALIASES = {
+  PRE_PRIMARY: 'NURSERY',
+  PREPRIMARY: 'NURSERY',
+  PRE_PRIMARY_SCHOOL: 'NURSERY',
+  NURSERY_SCHOOL: 'NURSERY',
+  ECD: 'NURSERY',
+  EARLY_CHILDHOOD: 'NURSERY',
+  KINDERGARTEN: 'NURSERY',
+  KG: 'NURSERY',
+  DAYCARE: 'NURSERY',
+  BABY_CLASS: 'NURSERY',
+  PRIMARY_SCHOOL: 'PRIMARY',
+  PRIMARYSCHOOL: 'PRIMARY',
+  O_LEVEL: 'SECONDARY',
+  OLEVEL: 'SECONDARY',
+  A_LEVEL: 'SECONDARY',
+  ALEVEL: 'SECONDARY',
+  HIGH_SCHOOL: 'SECONDARY',
+  SECONDARY_SCHOOL: 'SECONDARY',
+  UNIVERSITY: 'TVET',
+  HIGHER_EDUCATION: 'TVET',
+  COLLEGE: 'TVET',
+};
+
+function canonicalLevel(value) {
+  const key = String(value ?? '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (!key) return '';
+  return LEVEL_ALIASES[key] || key;
+}
+
 export function classCategoryMatchesTemplateLevel(classCategory, templateLevel) {
-  const cat = String(classCategory ?? '').trim().toUpperCase();
-  const level = String(templateLevel ?? '').trim().toUpperCase();
+  const cat = canonicalLevel(classCategory);
+  const level = canonicalLevel(templateLevel);
   if (!cat || !level) return false;
   if (cat === level) return true;
-  if ((level === 'O_LEVEL' || level === 'A_LEVEL') && cat === 'SECONDARY') return true;
-  if (level === 'UNIVERSITY' && cat === 'TVET') return true;
-  return false;
+  // Be tolerant of labels such as "Nursery A", "Primary 3" or
+  // "Secondary School" that arrive instead of a clean category.
+  return cat.startsWith(level) || level.startsWith(cat);
 }
 
 export function templateMatchesClass(template, cls, sessionTerm) {

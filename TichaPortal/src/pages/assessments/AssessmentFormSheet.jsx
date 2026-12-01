@@ -10,6 +10,7 @@ import InputBase from '@mui/material/InputBase';
 import CircularProgress from '@mui/material/CircularProgress';
 import Drawer from '@mui/material/Drawer';
 import Alert from '@mui/material/Alert';
+import Chip from '@mui/material/Chip';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import useTpAcademic from '../../hooks/useTpAcademic';
 import {
@@ -20,7 +21,7 @@ import {
   tpApiError,
   updateAssessment,
 } from '../../services/teacherPortalApi';
-import { activeTemplateComponents, templateMatchesClass } from '../../utils/assessmentTemplateMatch.js';
+import { activeTemplateComponents, templateMatchesClass, templateTermMatchesSession } from '../../utils/assessmentTemplateMatch.js';
 import {
   ASSESSMENT_CATEGORY_OPTIONS,
   CAT_ALLOCATION_OPTIONS,
@@ -206,10 +207,20 @@ export default function AssessmentFormSheet({
           academicYear: form.academicYear || academicYear || undefined,
           term: form.term || term || undefined,
         }).catch(() => null),
-        fetchAssessmentTemplates({
-          academicYear: form.academicYear || academicYear || undefined,
-          term: form.term || term || undefined,
-        }).catch(() => []),
+        (async () => {
+          const primary = await fetchAssessmentTemplates({
+            academicYear: form.academicYear || academicYear || undefined,
+            term: form.term || term || undefined,
+            status: 'ACTIVE',
+          }).catch(() => []);
+          if (Array.isArray(primary) && primary.length) return primary;
+          // Annual/shared templates can be filtered out by an exact term.
+          // Retry for the academic year so active Academic templates still load.
+          return fetchAssessmentTemplates({
+            academicYear: form.academicYear || academicYear || undefined,
+            status: 'ACTIVE',
+          }).catch(() => []);
+        })(),
       ]);
       const assignments = courseResp?.assignments ?? [];
       setCourses(assignments);
@@ -266,8 +277,17 @@ export default function AssessmentFormSheet({
   }, [isEdit, assessment, classes, selectedCourse]);
 
   const classTemplates = useMemo(() => {
-    const list = templates.filter((t) => templateMatchesClass(t, resolvedClass, form.term));
+    const strict = templates.filter((t) => templateMatchesClass(t, resolvedClass, form.term));
     const current = templates.find((t) => t.id === form.templateId);
+    let list = strict;
+    // Fallback: show active templates for the term even if class assignment/level
+    // matching is imperfect, so teachers can still pick the correct template.
+    if (list.length === 0) {
+      list = templates.filter(
+        (t) => t?.status === 'ACTIVE' && templateTermMatchesSession(t?.term, form.term),
+      );
+    }
+    if (list.length === 0) list = templates.filter((t) => t?.status === 'ACTIVE');
     if (current && !list.some((t) => t.id === current.id)) list.unshift(current);
     return list;
   }, [templates, resolvedClass, form.term, form.templateId]);
@@ -522,8 +542,33 @@ export default function AssessmentFormSheet({
                   fullWidth
                   value={form.templateId}
                   onChange={(e) => {
-                    updateField('templateId', e.target.value);
-                    updateField('componentId', '');
+                    const nextTemplateId = e.target.value;
+                    const nextTemplate = classTemplates.find((t) => t.id === nextTemplateId) || templates.find((t) => t.id === nextTemplateId);
+                    const comps = activeTemplateComponents(nextTemplate);
+                    setForm((p) => {
+                      const next = { ...p, templateId: nextTemplateId, componentId: '' };
+                      if (!comps.length) return next;
+                      // Prefer a component that already matches the selected
+                      // reporting category; otherwise use the first component.
+                      const chosen = comps.find((c) => {
+                        const cls = componentClassification(c);
+                        if (cls.locked && cls.category && p.assessmentCategory && cls.category === p.assessmentCategory) return true;
+                        return p.assessmentCategory && guessCategoryFromName(c?.name, c?.code) === p.assessmentCategory;
+                      }) || comps[0];
+                      const cls = componentClassification(chosen);
+                      next.componentId = chosen.id;
+                      if (cls.locked) {
+                        next.assessmentCategory = cls.category;
+                        next.catAllocationStage = cls.stage;
+                      } else {
+                        const guess = guessCategoryFromName(chosen?.name, chosen?.code);
+                        if (guess) {
+                          next.assessmentCategory = guess;
+                          next.catAllocationStage = stageForCategory(guess, next.catAllocationStage);
+                        }
+                      }
+                      return next;
+                    });
                   }}
                   disabled={!resolvedClass && !isEdit}
                   sx={selectSx}
@@ -539,6 +584,22 @@ export default function AssessmentFormSheet({
                     <MenuItem key={t.id} value={t.id}>{t.name}</MenuItem>
                   ))}
                 </TextField>
+                {selectedTemplate ? (
+                  <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 0.75 }}>
+                    <Chip
+                      size="small"
+                      label={`${activeTemplateComponents(selectedTemplate).length} component${activeTemplateComponents(selectedTemplate).length === 1 ? '' : 's'}`}
+                      sx={{ height: 22, fontSize: 11, fontWeight: 700, bgcolor: '#EFF6FF', color: '#1D4ED8' }}
+                    />
+                    {selectedTemplate.academicLevel ? (
+                      <Chip
+                        size="small"
+                        label={String(selectedTemplate.academicLevel).replace(/_/g, ' ')}
+                        sx={{ height: 22, fontSize: 11, fontWeight: 700, bgcolor: '#F0FDFA', color: '#0F766E' }}
+                      />
+                    ) : null}
+                  </Stack>
+                ) : null}
               </Box>
 
               {selectedComponents.length > 0 ? (
@@ -570,7 +631,10 @@ export default function AssessmentFormSheet({
                   >
                     <MenuItem value="">Select component…</MenuItem>
                     {selectedComponents.map((c) => (
-                      <MenuItem key={c.id} value={c.id}>{c.name || c.label}</MenuItem>
+                      <MenuItem key={c.id} value={c.id}>
+                        {c.name || c.label}
+                        {c.assessmentCategory ? ` — ${String(c.assessmentCategory).replace(/_/g, ' ')}` : ''}
+                      </MenuItem>
                     ))}
                   </TextField>
                 </Box>
@@ -587,18 +651,37 @@ export default function AssessmentFormSheet({
                   disabled={componentLocked}
                   onChange={(e) => {
                     const value = e.target.value;
-                    setForm((p) => ({
-                      ...p,
-                      assessmentCategory: value,
-                      catAllocationStage:
-                        value === 'BEGINNING_TEST'
-                          ? 'BEGINNING_TERM'
-                          : value === 'MIDTERM_TEST'
-                            ? 'MID_TERM'
-                            : value === 'END_OF_TERM_EXAM'
-                              ? 'TERM_FINAL'
-                              : p.catAllocationStage || 'MID_TERM',
-                    }));
+                    setForm((p) => {
+                      const next = {
+                        ...p,
+                        assessmentCategory: value,
+                        catAllocationStage:
+                          value === 'BEGINNING_TEST'
+                            ? 'BEGINNING_TERM'
+                            : value === 'MIDTERM_TEST'
+                              ? 'MID_TERM'
+                              : value === 'END_OF_TERM_EXAM'
+                                ? 'TERM_FINAL'
+                                : p.catAllocationStage || 'MID_TERM',
+                      };
+                      // Keep the template component in sync with the chosen
+                      // category so Nursery/Primary/Secondary components all work.
+                      if (!componentLocked && selectedComponents.length) {
+                        const current = selectedComponents.find((c) => c.id === next.componentId);
+                        const currentMatches = current && (
+                          componentClassification(current).category === value ||
+                          guessCategoryFromName(current?.name, current?.code) === value
+                        );
+                        if (!currentMatches) {
+                          const match = selectedComponents.find((c) => (
+                            componentClassification(c).category === value ||
+                            guessCategoryFromName(c?.name, c?.code) === value
+                          ));
+                          if (match) next.componentId = match.id;
+                        }
+                      }
+                      return next;
+                    });
                   }}
                   sx={selectSx}
                 >

@@ -129,6 +129,7 @@ model Tenant {
   schoolCode       String?      @map("school_code")
   reportFooterSettings Json?    @map("report_footer_settings")
   reportAnalysisSettings Json?  @map("report_analysis_settings")
+  examinationAllocationSettings Json? @map("examination_allocation_settings")
   nurseryReportSettings Json?   @map("nursery_report_settings")
   status           TenantStatus @default(ACTIVE)
   createdAt        DateTime     @default(now()) @map("created_at")
@@ -1682,6 +1683,79 @@ model ExaminationAttendance {
   @@index([organizationId, examinationListId, examDate, sessionCode], map: "exam_attendance_list_session_code_idx")
   @@index([roomId, examDate, sessionCode], map: "exam_attendance_room_session_code_idx")
   @@map("examination_attendance")
+}
+
+enum ExaminationAttendanceIssueStatus {
+  PENDING
+  UNDER_REVIEW
+  RESOLVED
+}
+
+enum ExaminationAttendanceAuditAction {
+  MANUAL_MARK
+  CORRECTION
+  DOS_OVERRIDE
+}
+
+/// Incident reported by an invigilator against a student during an examination
+/// session. Reporting an issue never changes attendance status or marks.
+model ExaminationAttendanceIssue {
+  id                String                          @id @default(uuid())
+  organizationId    String                          @map("organization_id")
+  examinationListId String                          @map("examination_list_id")
+  roomId            String                          @map("room_id")
+  roomName          String?                         @map("room_name")
+  roomNumber        String?                         @map("room_number")
+  listCode          String?                         @map("list_code")
+  studentId         String                          @map("student_id")
+  studentCode       String?                         @map("student_code")
+  studentName       String                          @map("student_name")
+  classId           String?                         @map("class_id")
+  className         String?                         @map("class_name")
+  examDate          DateTime                        @map("exam_date")
+  session           ExaminationSessionPeriod
+  sessionCode       String                          @default("MORNING") @map("session_code")
+  sessionName       String                          @default("Morning") @map("session_name")
+  issueDescription  String                          @map("issue_description")
+  status            ExaminationAttendanceIssueStatus @default(PENDING)
+  reportedByUserId  String?                         @map("reported_by_user_id")
+  reportedByName    String?                         @map("reported_by_name")
+  reportedByRole    String?                         @map("reported_by_role")
+  reportedAt        DateTime                        @default(now()) @map("reported_at")
+  createdAt         DateTime                        @default(now()) @map("created_at")
+  updatedAt         DateTime                        @updatedAt @map("updated_at")
+
+  @@index([organizationId, examinationListId, examDate, sessionCode], map: "exam_attendance_issue_list_session_idx")
+  @@index([organizationId, studentId, examDate, sessionCode], map: "exam_attendance_issue_student_session_idx")
+  @@index([roomId, examDate, sessionCode], map: "exam_attendance_issue_room_session_idx")
+  @@map("examination_attendance_issues")
+}
+
+/// Append-only audit trail for attendance changes, especially manual/DOS
+/// overrides. Keeps the previous status so corrections can be reviewed.
+model ExaminationAttendanceAuditLog {
+  id                String                          @id @default(uuid())
+  organizationId    String                          @map("organization_id")
+  examinationListId String                          @map("examination_list_id")
+  roomId            String                          @map("room_id")
+  studentId         String                          @map("student_id")
+  studentName       String?                         @map("student_name")
+  examDate          DateTime                        @map("exam_date")
+  session           ExaminationSessionPeriod
+  sessionCode       String                          @map("session_code")
+  previousStatus    ExaminationAttendanceStatus?    @map("previous_status")
+  newStatus         ExaminationAttendanceStatus     @map("new_status")
+  actionType        ExaminationAttendanceAuditAction @map("action_type")
+  reason            String?
+  performedByUserId String?                         @map("performed_by_user_id")
+  performedByName   String?                         @map("performed_by_name")
+  performedByRole   String?                         @map("performed_by_role")
+  performedAt       DateTime                        @default(now()) @map("performed_at")
+  createdAt         DateTime                        @default(now()) @map("created_at")
+
+  @@index([organizationId, examinationListId, examDate, sessionCode], map: "exam_attendance_audit_list_session_idx")
+  @@index([organizationId, studentId, examDate, sessionCode], map: "exam_attendance_audit_student_session_idx")
+  @@map("examination_attendance_audit_logs")
 }
 
 // Nursery academic reports

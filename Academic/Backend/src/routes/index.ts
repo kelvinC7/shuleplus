@@ -102,9 +102,28 @@ router.get('/service/examination-attendance', requireServiceAuth, requireService
 router.post('/service/examination-attendance', requireServiceAuth, requireServiceTenant, async (req, res, next) => {
   try {
     const organizationId = (req as any).organizationRef || String(req.query.organizationId || '');
-    const actor = { id: String(req.body?.markedByUserId || ''), name: String(req.body?.markedByName || '') };
+    const actor = { id: String(req.body?.markedByUserId || ''), name: String(req.body?.markedByName || ''), canManualOverride: false };
     const data = await examinationInvigilatorService.markExamAttendance(organizationId, actor, req.body);
     res.json({ success: true, data });
+  } catch (e) { next(e); }
+});
+router.get('/service/examination-attendance/issues', requireServiceAuth, requireServiceTenant, async (req, res, next) => {
+  try {
+    const organizationId = (req as any).organizationRef || String(req.query.organizationId || '');
+    const data = await examinationInvigilatorService.listExamAttendanceIssues(organizationId, req.query);
+    res.json({ success: true, data });
+  } catch (e) { next(e); }
+});
+router.post('/service/examination-attendance/issues', requireServiceAuth, requireServiceTenant, async (req, res, next) => {
+  try {
+    const organizationId = (req as any).organizationRef || String(req.query.organizationId || '');
+    const reporter = {
+      id: String(req.body?.reportedByUserId || ''),
+      name: String(req.body?.reportedByName || ''),
+      role: req.body?.reportedByRole ? String(req.body.reportedByRole) : null,
+    };
+    const data = await examinationInvigilatorService.reportExamAttendanceIssue(organizationId, reporter, req.body);
+    res.status(201).json({ success: true, data });
   } catch (e) { next(e); }
 });
 router.get('/service/parents', requireServiceAuth, requireServiceTenant, (req, res, next) =>

@@ -13,12 +13,14 @@ import {
   Pagination,
   Select,
   Stack,
+  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
+  Tabs,
   TextField,
   Typography,
 } from '@mui/material';
@@ -30,11 +32,16 @@ import AccessTimeOutlinedIcon from '@mui/icons-material/AccessTimeOutlined';
 import EventBusyOutlinedIcon from '@mui/icons-material/EventBusyOutlined';
 import FilterAltOutlinedIcon from '@mui/icons-material/FilterAltOutlined';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
+import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
+import EditCalendarOutlinedIcon from '@mui/icons-material/EditCalendarOutlined';
 import {
   listExaminationAttendance,
   listExaminationTypes,
   type ExaminationAttendanceRecord,
 } from '@/services/api';
+import { useAuth } from '@/contexts/auth-context';
+import ExaminationAttendanceIssuesPanel from '@/components/ExaminationAttendanceIssuesPanel';
+import ManualExaminationAttendanceDialog from '@/components/ManualExaminationAttendanceDialog';
 
 const NAVY = '#000435';
 const STATUSES = ['PRESENT', 'ABSENT', 'LATE', 'EXCUSED'] as const;
@@ -74,6 +81,9 @@ function fmtDate(value?: string) {
 }
 
 export default function ExaminationAttendancePage() {
+  const { user, seeAll, isOrgAdmin } = useAuth();
+  const [tab, setTab] = useState(0);
+  const [manualOpen, setManualOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [rows, setRows] = useState<ExaminationAttendanceRecord[]>([]);
@@ -146,14 +156,46 @@ export default function ExaminationAttendancePage() {
     setSearch(''); setSearchInput(''); setTerm(''); setExamTypeId(''); setClassFilter(''); setRoomId(''); setStatus(''); setPage(1);
   }
 
+  const canManualAttendance = useMemo(() => {
+    if (seeAll || isOrgAdmin) return true;
+    const allowed = new Set(['dos', 'dod', 'academic_admin', 'academics_admin', 'principal', 'head_teacher', 'headteacher', 'director']);
+    return (user?.roles ?? []).some((r) => allowed.has(String(r).toLowerCase()));
+  }, [seeAll, isOrgAdmin, user]);
+
   return (
     <Box sx={{ p: { xs: 1.5, md: 2.5 }, maxWidth: 1600, mx: 'auto' }}>
       <Stack spacing={2.25}>
-        <Box>
-          <Typography sx={{ fontSize: { xs: '1.35rem', md: '1.75rem' }, fontWeight: 800, color: NAVY, letterSpacing: '-0.02em' }}>Examination Attendance</Typography>
-          <Typography sx={{ color: '#64748b', fontSize: '0.92rem', mt: 0.25 }}>Track student attendance across examination rooms, sessions, and classes.</Typography>
-        </Box>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ sm: 'center' }} justifyContent="space-between">
+          <Box>
+            <Typography sx={{ fontSize: { xs: '1.35rem', md: '1.75rem' }, fontWeight: 800, color: NAVY, letterSpacing: '-0.02em' }}>Examination Attendance</Typography>
+            <Typography sx={{ color: '#64748b', fontSize: '0.92rem', mt: 0.25 }}>Track student attendance across examination rooms, sessions, and classes.</Typography>
+          </Box>
+          {canManualAttendance ? (
+            <Button
+              variant="contained"
+              startIcon={<EditCalendarOutlinedIcon />}
+              onClick={() => setManualOpen(true)}
+              sx={{ textTransform: 'none', fontWeight: 700, bgcolor: NAVY, px: 2.5, alignSelf: { xs: 'stretch', sm: 'auto' } }}
+            >
+              Manual Attendance
+            </Button>
+          ) : null}
+        </Stack>
 
+        <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: '1px solid #e2e8f0' }}>
+          <Tab label="Attendance Records" sx={{ textTransform: 'none', fontWeight: 700 }} />
+          <Tab
+            label="Reported Issues"
+            icon={<ReportProblemOutlinedIcon sx={{ fontSize: 18 }} />}
+            iconPosition="start"
+            sx={{ textTransform: 'none', fontWeight: 700 }}
+          />
+        </Tabs>
+
+        {tab === 1 ? (
+          <ExaminationAttendanceIssuesPanel examinationTypeId={examTypeId || undefined} />
+        ) : (
+          <>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ flexWrap: 'wrap' }}>
           <StatCard label="Total Records" value={stats.total} icon={<FactCheckOutlinedIcon />} tone="#2563eb" sub="All attendance marks" />
           <StatCard label="Present" value={stats.present} icon={<CheckCircleOutlinedIcon />} tone="#059669" />
@@ -277,6 +319,14 @@ export default function ExaminationAttendancePage() {
             />
           </Stack>
         </Paper>
+          </>
+        )}
+
+        <ManualExaminationAttendanceDialog
+          open={manualOpen}
+          onClose={() => setManualOpen(false)}
+          onSaved={() => { if (tab === 0) void load(); }}
+        />
       </Stack>
     </Box>
   );

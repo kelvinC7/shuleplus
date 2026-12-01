@@ -12,6 +12,10 @@ import {
   parseReportAnalysisSettings,
   validateReportAnalysisSettings,
 } from '../utils/report-analysis-settings';
+import {
+  parseExaminationAllocationSettings,
+  validateExaminationAllocationSettings,
+} from '../utils/examination-allocation-settings';
 
 const reportFooterSchema = z.object({
   mode: z.enum(['head_teacher', 'custom']),
@@ -28,7 +32,7 @@ export class AcademicSettingsController {
         fetchIamAcademicSettings(req.organizationRef!),
         prisma.tenant.findUnique({
           where: { organizationId: req.organizationRef! },
-          select: { reportFooterSettings: true },
+          select: { reportFooterSettings: true, examinationAllocationSettings: true },
         }),
       ]);
       res.json({
@@ -36,6 +40,7 @@ export class AcademicSettingsController {
         data: {
           ...(settings ?? defaultAcademicSettings()),
           reportFooter: tenant?.reportFooterSettings ?? settings?.reportFooter ?? null,
+          examinationAllocation: parseExaminationAllocationSettings(tenant?.examinationAllocationSettings),
         },
       });
     } catch (error) {
@@ -82,6 +87,31 @@ export class AcademicSettingsController {
       await prisma.tenant.update({
         where: { organizationId: req.organizationRef! },
         data: { reportAnalysisSettings: settings },
+      });
+      res.json({ success: true, data: settings });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getExaminationAllocationSettings(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const tenant = await prisma.tenant.findUnique({
+        where: { organizationId: req.organizationRef! },
+        select: { examinationAllocationSettings: true },
+      });
+      res.json({ success: true, data: parseExaminationAllocationSettings(tenant?.examinationAllocationSettings) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async saveExaminationAllocationSettings(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const settings = validateExaminationAllocationSettings(req.body);
+      await prisma.tenant.update({
+        where: { organizationId: req.organizationRef! },
+        data: { examinationAllocationSettings: settings },
       });
       res.json({ success: true, data: settings });
     } catch (error) {

@@ -315,6 +315,16 @@ export async function markExaminationAttendance(body) {
   return unwrap(data);
 }
 
+export async function reportExaminationAttendanceIssue(body) {
+  const { data } = await tpApi.post('/examinations/attendance/issues', body);
+  return unwrap(data);
+}
+
+export async function fetchExaminationAttendanceIssues(params) {
+  const { data } = await tpApi.get('/examinations/attendance/issues', { params });
+  return unwrap(data);
+}
+
 export async function fetchTeacherAcademicPreferences() {
   const { data } = await tpApi.get('/teacher/academic-preferences');
   return unwrap(data);

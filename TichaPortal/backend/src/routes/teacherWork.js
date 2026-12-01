@@ -445,11 +445,14 @@ router.get('/my-classes', async (req, res) => {
         smClasses.find((c) => normalize(smLabel(c)) === normalize(name)) ||
         smClasses.find((c) => normalize(c.name) === normalize(name)) ||
         null;
+      const category = matched?.category || matched?.educationLevel || matched?.education_level || null;
       return {
         id: matched?.id || name,
         name: matched?.name || name,
         stream: matched?.stream || null,
         label: matched ? smLabel(matched) : name,
+        category,
+        educationLevel: category,
         studentCount: matched?.studentCount ?? null,
         roles: ['TEACHING'],
       };
@@ -2156,15 +2159,42 @@ const DEFAULT_ASSESSMENT_TYPES = [
   { slug: 'exam', name: 'Exam', weight_percent: 60, default_max_score: 50, template_id: null, component_id: null },
 ];
 
+const LEVEL_ALIASES = {
+  PRE_PRIMARY: 'NURSERY',
+  PREPRIMARY: 'NURSERY',
+  PRE_PRIMARY_SCHOOL: 'NURSERY',
+  NURSERY_SCHOOL: 'NURSERY',
+  ECD: 'NURSERY',
+  EARLY_CHILDHOOD: 'NURSERY',
+  KINDERGARTEN: 'NURSERY',
+  KG: 'NURSERY',
+  DAYCARE: 'NURSERY',
+  BABY_CLASS: 'NURSERY',
+  PRIMARY_SCHOOL: 'PRIMARY',
+  PRIMARYSCHOOL: 'PRIMARY',
+  O_LEVEL: 'SECONDARY',
+  OLEVEL: 'SECONDARY',
+  A_LEVEL: 'SECONDARY',
+  ALEVEL: 'SECONDARY',
+  HIGH_SCHOOL: 'SECONDARY',
+  SECONDARY_SCHOOL: 'SECONDARY',
+  UNIVERSITY: 'TVET',
+  HIGHER_EDUCATION: 'TVET',
+  COLLEGE: 'TVET',
+};
+
+function canonicalLevel(value) {
+  const key = String(value ?? '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (!key) return '';
+  return LEVEL_ALIASES[key] || key;
+}
+
 function classCategoryMatchesTemplateLevel(classCategory, templateLevel) {
-  const cat = String(classCategory ?? '').trim().toUpperCase();
-  const level = String(templateLevel ?? '').trim().toUpperCase();
+  const cat = canonicalLevel(classCategory);
+  const level = canonicalLevel(templateLevel);
   if (!cat || !level) return false;
   if (cat === level) return true;
-  if (level === 'PRIMARY' && (cat === 'PRIMARY' || cat === 'PRIMARYSCHOOL')) return true;
-  if ((level === 'O_LEVEL' || level === 'A_LEVEL') && cat === 'SECONDARY') return true;
-  if (level === 'UNIVERSITY' && cat === 'TVET') return true;
-  return false;
+  return cat.startsWith(level) || level.startsWith(cat);
 }
 
 async function resolveClassEducationLevel(req, className) {

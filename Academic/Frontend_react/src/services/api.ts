@@ -680,12 +680,19 @@ export interface AcademicReportFooterSettings {
   selectedUserEmail?: string | null;
 }
 
+export interface ExaminationAllocationSettings {
+  maxSameClassPerRoom: number;
+  maxClassesPerRoom?: number | null;
+  defaultDistributionMethod: 'KEEP_CLASS' | 'MIX_CLASSES';
+}
+
 export interface AcademicSettings {
   academicYears: string[];
   terms: string[];
   currentAcademicYear: string | null;
   currentTerm: string | null;
   reportFooter?: AcademicReportFooterSettings | null;
+  examinationAllocation?: ExaminationAllocationSettings | null;
 }
 
 const REPORT_FOOTER_STORAGE_KEY = 'academic-report-footer-settings';
@@ -720,6 +727,16 @@ export async function getAcademicSettings() {
     data.reportFooter = { ...stored, ...(data.reportFooter ?? {}) };
   }
   return data;
+}
+
+export async function getExaminationAllocationSettings(): Promise<ExaminationAllocationSettings> {
+  const res = await api.get('/academic-settings/examination-allocation');
+  return res.data.data;
+}
+
+export async function saveExaminationAllocationSettings(body: ExaminationAllocationSettings): Promise<ExaminationAllocationSettings> {
+  const res = await api.put('/academic-settings/examination-allocation', body);
+  return res.data.data;
 }
 
 export async function saveAcademicReportFooterSettings(data: AcademicReportFooterSettings) {
@@ -1714,6 +1731,8 @@ export type ExaminationCollisionReport = {
   allocatedStudents: number;
   unallocatedStudents: number;
   remainingSeats: number;
+  maxSameClassPerRoom?: number;
+  maxClassesPerRoom?: number | null;
   largestClassLevel: { key: string; count: number };
   largestClass: { key: string; name: string; count: number };
   collisions: Array<{ studentId: string; studentName: string; studentCode?: string | null; className: string; classLevel: string; reason: string }>;
@@ -1723,6 +1742,7 @@ export type ExaminationCollisionReport = {
   canResolveWithExceptions: boolean;
   minimumExceptionStudents: number;
   exceptionPreview: Array<{ studentId: string; studentName: string; className: string; classLevel: string; roomKey: string; roomName: string }>;
+  remainingCapacityPlan?: Array<{ roomKey: string; roomName: string; capacity: number; used: number; remaining: number; canTake: number; suggestedStudents: Array<{ studentId: string; studentName: string; className: string }> }>;
   suggestions: string[];
 };
 
@@ -1733,6 +1753,8 @@ export type ExaminationListPreview = {
   academicYear: string;
   term: string;
   distributionMethod: ExaminationDistributionMethod;
+  maxSameClassPerRoom?: number;
+  maxClassesPerRoom?: number | null;
   allowSameClassExceptions: boolean;
   exceptionCount: number;
   allocationMeta?: any;
@@ -1753,6 +1775,8 @@ export async function generateExaminationList(data: {
   participatingClassIds: string[];
   distributionMethod: ExaminationDistributionMethod;
   mixQuantity?: number | null;
+  maxSameClassPerRoom?: number | null;
+  maxClassesPerRoom?: number | null;
   allowSameClassExceptions?: boolean;
   dryRun?: boolean;
 }) {
@@ -2014,6 +2038,93 @@ export interface ExaminationAttendanceRecord {
 export async function listExaminationAttendance(params: Record<string, any>) {
   const res = await api.get('/examination-invigilators/attendance/records', { params });
   return res.data.data as { rows: ExaminationAttendanceRecord[]; stats: { total: number; present: number; absent: number; late: number; excused: number }; pagination: { page: number; limit: number; total: number; pages: number }; filters: { rooms: any[]; classes: any[] } };
+}
+
+export interface ExaminationAttendanceIssue {
+  id: string;
+  examinationListId: string;
+  roomId: string;
+  roomName?: string | null;
+  roomNumber?: string | null;
+  listCode?: string | null;
+  studentId: string;
+  studentCode?: string | null;
+  studentName: string;
+  classId?: string | null;
+  className?: string | null;
+  examDate: string;
+  session: 'MORNING' | 'AFTERNOON';
+  sessionCode?: string;
+  sessionName?: string;
+  issueDescription: string;
+  status: 'PENDING' | 'UNDER_REVIEW' | 'RESOLVED';
+  reportedByUserId?: string | null;
+  reportedByName?: string | null;
+  reportedByRole?: string | null;
+  reportedAt: string;
+}
+
+export async function listExaminationAttendanceIssues(params: Record<string, any>) {
+  const res = await api.get('/examination-invigilators/attendance/issues', { params });
+  return res.data.data as {
+    rows: ExaminationAttendanceIssue[];
+    stats: { total: number; pending: number; underReview: number; resolved: number };
+    pagination: { page: number; limit: number; total: number; pages: number };
+    filters: { rooms: Array<{ id: string; roomName: string; roomNumber?: string | null }>; sessions: Array<{ examDate: string; session: string; sessionCode: string; sessionName: string }> };
+  };
+}
+
+export async function getExaminationAttendanceSession(params: {
+  examinationListId: string;
+  roomId: string;
+  examDate: string;
+  session?: string;
+  sessionCode?: string;
+}) {
+  const res = await api.get('/examination-invigilators/attendance', { params });
+  return res.data.data as {
+    examinationListId: string;
+    roomId: string;
+    roomName: string;
+    roomNumber?: string | null;
+    listCode?: string | null;
+    examinationName?: string | null;
+    examDate: string;
+    session: 'MORNING' | 'AFTERNOON';
+    sessionCode: string;
+    sessionName: string;
+    startTime: string;
+    endTime: string;
+    students: Array<{
+      studentId: string;
+      studentCode?: string | null;
+      studentName: string;
+      classId?: string | null;
+      className?: string | null;
+      status: 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED' | null;
+      markedAt?: string | null;
+      markedByName?: string | null;
+      notes?: string | null;
+      issues?: ExaminationAttendanceIssue[];
+      hasIssue?: boolean;
+      issueCount?: number;
+    }>;
+    issues?: ExaminationAttendanceIssue[];
+  };
+}
+
+export async function markExaminationAttendance(body: {
+  examinationListId: string;
+  roomId: string;
+  examDate: string;
+  session?: string;
+  sessionCode?: string;
+  records: Array<{ studentId: string; status: string; notes?: string }>;
+  manualAttendance?: boolean;
+  reason?: string;
+}) {
+  const res = await api.post('/examination-invigilators/attendance', body);
+  return res.data.data as Awaited<ReturnType<typeof getExaminationAttendanceSession>>;
 }
 
 // --- Nursery academic reports -----------------------------

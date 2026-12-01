@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto';
 import { prisma } from '../config/database';
 import { AppError } from '../middleware/error.middleware';
+import { parseExaminationAllocationSettings } from '../utils/examination-allocation-settings';
 import { smListClasses, smListStudents } from '../clients/student-management.client';
 import { fetchTimetableClassrooms } from '../clients/timetable.client';
 import { fetchIamOrgUsers } from '../clients/iam.client';
@@ -139,7 +140,9 @@ async function getAllActiveStudents(organizationId: string, opts?: { fresh?: boo
     const fullName = s.fullName || [s.firstName, s.lastName].filter(Boolean).join(' ').trim() || s.studentCode || s.id;
     const classId = classIdOf(s);
     const klass = s.enrollments?.[0]?.class ?? classInfo.get(classId) ?? {};
-    const className = s.className || klass.label || [klass.name, klass.stream].filter(Boolean).join(' ').trim() || 'Unassigned';
+    // Prefer the Student Management class label/stream (proper case, full name)
+    // over a possibly truncated/lower-cased `className` on the student record.
+    const className = klass.label || [klass.name, klass.stream].filter(Boolean).join(' ').trim() || s.className || 'Unassigned';
     const classLevel = deriveClassLevel(klass, s, className);
     return {
       id: String(s.id),
@@ -284,18 +287,28 @@ function fillRoomsSequentially(students: StudentRow[], rooms: Array<{ id: string
 function sameLevelConflictMessage(
   roomName: string,
   studentsInRoom: Array<{ classLevel?: string | null; className?: string | null; classId?: string | null; parentClassId?: string | null; studentName?: string; fullName?: string }>,
+  maxSameClassPerRoom = 1,
+  maxClassesPerRoom?: number | null,
 ) {
-  const seen = new Map<string, string>();
+  const limit = Math.max(1, Math.floor(maxSameClassPerRoom || 1));
+  const classLimit = maxClassesPerRoom != null && Number(maxClassesPerRoom) > 0 ? Math.floor(Number(maxClassesPerRoom)) : null;
+  const counts = new Map<string, { count: number; label: string }>();
   for (const s of studentsInRoom) {
     const key = classKeyOf(s);
     if (!key) continue;
-    const who = s.studentName || s.fullName || '';
     const label = s.className || key;
-    if (seen.has(key)) {
-      return `Room allocation not allowed. Room ${roomName} already has a student from class ${seen.get(key)}; ` +
-        `cannot also add ${who} (class ${label}). Students from the same class must be in different rooms.`;
+    const prev = counts.get(key) || { count: 0, label };
+    prev.count += 1;
+    prev.label = label || prev.label;
+    counts.set(key, prev);
+    if (prev.count > limit) {
+      const who = s.studentName || s.fullName || 'this student';
+      return `Room allocation not allowed. Room ${roomName} already has ${prev.count - 1} student(s) from class ${prev.label}; adding ${who} exceeds the configured limit of ${limit} student(s) from the same class per room.`;
     }
-    seen.set(key, label);
+  }
+  if (classLimit && counts.size > classLimit) {
+    const labels = [...counts.values()].map((v) => v.label).slice(0, 6).join(', ');
+    return `Room allocation not allowed. Room ${roomName} would contain ${counts.size} classes (${labels}${counts.size > 6 ? ', ...' : ''}), which exceeds the configured limit of ${classLimit} class(es) per room.`;
   }
   return null;
 }
@@ -304,9 +317,11 @@ function assertRoomNoSameLevel(
   roomName: string,
   studentsInRoom: Array<{ classLevel?: string | null; className?: string | null; classId?: string | null; parentClassId?: string | null; studentName?: string; fullName?: string }>,
   allowSameClassException = false,
+  maxSameClassPerRoom = 1,
+  maxClassesPerRoom?: number | null,
 ) {
   if (allowSameClassException) return;
-  const message = sameLevelConflictMessage(roomName, studentsInRoom);
+  const message = sameLevelConflictMessage(roomName, studentsInRoom, maxSameClassPerRoom, maxClassesPerRoom);
   if (message) throw new AppError(409, message);
 }
 
@@ -321,6 +336,8 @@ type AllocationCollisionReport = {
   allocatedStudents: number;
   unallocatedStudents: number;
   remainingSeats: number;
+  maxSameClassPerRoom: number;
+  maxClassesPerRoom?: number | null;
   largestClassLevel: { key: string; count: number };
   largestClass: { key: string; name: string; count: number };
   collisions: Array<{
@@ -351,6 +368,15 @@ type AllocationCollisionReport = {
     roomKey: string;
     roomName: string;
   }>;
+  remainingCapacityPlan: Array<{
+    roomKey: string;
+    roomName: string;
+    capacity: number;
+    used: number;
+    remaining: number;
+    canTake: number;
+    suggestedStudents: Array<{ studentId: string; studentName: string; className: string }>;
+  }>;
   suggestions: string[];
 };
 
@@ -362,6 +388,8 @@ function buildRoomState(rooms: AllocationRoomDef[]) {
     count: 0,
     /** Exact class keys already present in this room. */
     levels: new Set<string>(),
+    /** Per-class/stream counts in this room (enforces maxSameClassPerRoom). */
+    classCounts: new Map<string, number>(),
     /** How many students from each class level are in this room (for level balancing). */
     levelCounts: new Map<string, number>(),
     studentIds: new Set<string>(),
@@ -373,9 +401,29 @@ type RoomState = ReturnType<typeof buildRoomState>[number];
 function addToRoomState(room: RoomState, student: { id: string; classId?: string | null; className?: string | null; classLevel?: string | null; parentClassId?: string | null }) {
   room.count += 1;
   room.studentIds.add(student.id);
-  room.levels.add(classKeyOf(student));
+  const ck = classKeyOf(student);
+  room.levels.add(ck);
+  room.classCounts.set(ck, (room.classCounts.get(ck) || 0) + 1);
   const levelKey = classLevelKeyOf(student) || 'unassigned';
   room.levelCounts.set(levelKey, (room.levelCounts.get(levelKey) || 0) + 1);
+}
+
+function roomHasClassCapacity(room: RoomState, classKey: string, maxSameClassPerRoom: number) {
+  return (room.classCounts.get(classKey) || 0) < Math.max(1, Math.floor(maxSameClassPerRoom || 1));
+}
+
+function roomCanTakeClass(
+  room: RoomState,
+  classKey: string,
+  maxSameClassPerRoom: number,
+  maxClassesPerRoom?: number | null,
+) {
+  if (!roomHasClassCapacity(room, classKey, maxSameClassPerRoom)) return false;
+  const classLimit = maxClassesPerRoom != null && Number(maxClassesPerRoom) > 0 ? Math.floor(Number(maxClassesPerRoom)) : null;
+  if (!classLimit) return true;
+  // If class already present, it doesn't consume an additional class slot.
+  if (room.levels.has(classKey)) return true;
+  return room.levels.size < classLimit;
 }
 
 function studentOrderByStrategy(students: StudentRow[], byLevel: Map<string, StudentRow[]>, strategy: number): StudentRow[] {
@@ -421,6 +469,8 @@ function tryStrictAllocation(
   rooms: AllocationRoomDef[],
   strategy: number,
   preferredOrder?: StudentRow[],
+  maxSameClassPerRoom = 1,
+  maxClassesPerRoom?: number | null,
 ): { ok: true; assigned: AllocatedStudent[] } | { ok: false; assigned: AllocatedStudent[]; unallocated: StudentRow[] } {
   const byLevel = new Map<string, StudentRow[]>();
   for (const s of students) {
@@ -428,6 +478,7 @@ function tryStrictAllocation(
     if (!byLevel.has(k)) byLevel.set(k, []);
     byLevel.get(k)!.push(s);
   }
+  const limit = Math.max(1, Math.floor(maxSameClassPerRoom || 1));
   const ordered = preferredOrder ? [...preferredOrder] : studentOrderByStrategy(students, byLevel, strategy);
   const roomState = buildRoomState(rooms);
   const assigned: AllocatedStudent[] = [];
@@ -437,15 +488,17 @@ function tryStrictAllocation(
     const conflictKey = classKeyOf(s);
     const levelKey = classLevelKeyOf(s) || 'unassigned';
     const eligible = roomState
-      .filter((r) => r.count < r.capacity && !r.levels.has(conflictKey))
+      .filter((r) => r.count < r.capacity && roomCanTakeClass(r, conflictKey, limit, maxClassesPerRoom))
       .sort((a, b) => {
-        // Prefer rooms with fewer students from this level so one room never
-        // collects every stream of S1 while other rooms get other levels.
+        // Prefer rooms with fewer students from this class/level so one room
+        // never collects too many of the same class while others have space.
+        const aClass = a.classCounts.get(conflictKey) || 0;
+        const bClass = b.classCounts.get(conflictKey) || 0;
         const aLevel = a.levelCounts.get(levelKey) || 0;
         const bLevel = b.levelCounts.get(levelKey) || 0;
         const aRemain = a.capacity - a.count;
         const bRemain = b.capacity - b.count;
-        return aLevel - bLevel || a.count - b.count || bRemain - aRemain || a.id.localeCompare(b.id);
+        return aClass - bClass || aLevel - bLevel || a.count - b.count || bRemain - aRemain || a.id.localeCompare(b.id);
       });
     if (!eligible.length) {
       unallocated.push(s);
@@ -464,6 +517,8 @@ function tryStrictAllocationWithRepair(
   students: StudentRow[],
   rooms: AllocationRoomDef[],
   preferredOrder?: StudentRow[],
+  maxSameClassPerRoom = 1,
+  maxClassesPerRoom?: number | null,
 ): { ok: true; assigned: AllocatedStudent[] } | { ok: false; bestAssigned: AllocatedStudent[]; bestUnallocated: StudentRow[] } {
   let bestAssigned: AllocatedStudent[] = [];
   let bestUnallocated: StudentRow[] = [...students];
@@ -480,12 +535,12 @@ function tryStrictAllocationWithRepair(
   // Prefer the intelligent mixing order, but never give up if a different
   // order can place more students. This is the Auto-Fix safety net.
   if (preferredOrder) {
-    const mixed = tryStrictAllocation(students, rooms, 0, preferredOrder);
+    const mixed = tryStrictAllocation(students, rooms, 0, preferredOrder, maxSameClassPerRoom, maxClassesPerRoom);
     if (mixed.ok) return mixed;
     consider(mixed);
   }
   for (let strategy = 0; strategy < 9; strategy++) {
-    const result = tryStrictAllocation(students, rooms, strategy);
+    const result = tryStrictAllocation(students, rooms, strategy, undefined, maxSameClassPerRoom, maxClassesPerRoom);
     if (result.ok) return result;
     consider(result);
   }
@@ -505,17 +560,20 @@ function tryStrictAllocationWithRepair(
       return ((attempt * 17 + ka.length * 13 + kb.length) % 2 === 0 ? -1 : 1);
     });
     const roomState = buildRoomState(rooms);
+    const limit = Math.max(1, Math.floor(maxSameClassPerRoom || 1));
     const assigned: AllocatedStudent[] = [];
     const unallocated: StudentRow[] = [];
     for (const s of shuffled) {
       const conflictKey = classKeyOf(s);
       const levelKey = classLevelKeyOf(s) || 'unassigned';
       const eligible = roomState
-        .filter((r) => r.count < r.capacity && !r.levels.has(conflictKey))
+        .filter((r) => r.count < r.capacity && roomCanTakeClass(r, conflictKey, limit, maxClassesPerRoom))
         .sort((a, b) => {
+          const aClass = a.classCounts.get(conflictKey) || 0;
+          const bClass = b.classCounts.get(conflictKey) || 0;
           const aLevel = a.levelCounts.get(levelKey) || 0;
           const bLevel = b.levelCounts.get(levelKey) || 0;
-          return aLevel - bLevel || a.count - b.count || (b.capacity - b.count) - (a.capacity - a.count) || a.id.localeCompare(b.id);
+          return aClass - bClass || aLevel - bLevel || a.count - b.count || (b.capacity - b.count) - (a.capacity - a.count) || a.id.localeCompare(b.id);
         });
       if (!eligible.length) { unallocated.push(s); continue; }
       const room = eligible[0];
@@ -537,8 +595,12 @@ function allocateWithMinimalExceptions(
   students: StudentRow[],
   rooms: AllocationRoomDef[],
   preferredOrder?: StudentRow[],
+  maxSameClassPerRoom = 1,
+  maxClassesPerRoom?: number | null,
 ): { assigned: AllocatedStudent[]; exceptionCount: number; exceptionStudents: AllocatedStudent[] } {
-  const strict = tryStrictAllocationWithRepair(students, rooms, preferredOrder);
+  const strict = tryStrictAllocationWithRepair(students, rooms, preferredOrder, maxSameClassPerRoom, maxClassesPerRoom);
+  const limit = Math.max(1, Math.floor(maxSameClassPerRoom || 1));
+  const classLimit = maxClassesPerRoom != null && Number(maxClassesPerRoom) > 0 ? Math.floor(Number(maxClassesPerRoom)) : null;
   if (strict.ok) return { assigned: strict.assigned, exceptionCount: 0, exceptionStudents: [] };
 
   // Start from best strict partial allocation, then place remaining with exceptions.
@@ -557,13 +619,15 @@ function allocateWithMinimalExceptions(
   for (const s of remaining) {
     const conflictKey = classKeyOf(s);
     const levelKey = classLevelKeyOf(s) || 'unassigned';
-    // Prefer a room with no same-class student, then one with the fewest same-level students.
+    // Prefer a room that still has class capacity under the configured limit.
     const strictEligible = roomState
-      .filter((r) => r.count < r.capacity && !r.levels.has(conflictKey))
+      .filter((r) => r.count < r.capacity && roomCanTakeClass(r, conflictKey, limit, classLimit))
       .sort((a, b) => {
+        const aClass = a.classCounts.get(conflictKey) || 0;
+        const bClass = b.classCounts.get(conflictKey) || 0;
         const aLevel = a.levelCounts.get(levelKey) || 0;
         const bLevel = b.levelCounts.get(levelKey) || 0;
-        return aLevel - bLevel || a.count - b.count || a.id.localeCompare(b.id);
+        return aClass - bClass || aLevel - bLevel || a.count - b.count || a.id.localeCompare(b.id);
       });
     let room = strictEligible[0];
     let isException = false;
@@ -571,11 +635,13 @@ function allocateWithMinimalExceptions(
       const capEligible = roomState
         .filter((r) => r.count < r.capacity)
         .sort((a, b) => {
-          const aConflict = a.levels.has(conflictKey) ? 1 : 0;
-          const bConflict = b.levels.has(conflictKey) ? 1 : 0;
+          const aOverSame = Math.max(0, (a.classCounts.get(conflictKey) || 0) - limit + 1);
+          const bOverSame = Math.max(0, (b.classCounts.get(conflictKey) || 0) - limit + 1);
+          const aOverClass = classLimit && !a.levels.has(conflictKey) ? Math.max(0, a.levels.size - classLimit + 1) : 0;
+          const bOverClass = classLimit && !b.levels.has(conflictKey) ? Math.max(0, b.levels.size - classLimit + 1) : 0;
           const aLevel = a.levelCounts.get(levelKey) || 0;
           const bLevel = b.levelCounts.get(levelKey) || 0;
-          return aConflict - bConflict || aLevel - bLevel || a.count - b.count || a.id.localeCompare(b.id);
+          return (aOverSame + aOverClass) - (bOverSame + bOverClass) || aLevel - bLevel || a.count - b.count || a.id.localeCompare(b.id);
         });
       room = capEligible[0];
       isException = true;
@@ -596,7 +662,11 @@ function buildAllocationCollisionReport(
   rooms: AllocationRoomDef[],
   strictResult: { bestAssigned: AllocatedStudent[]; bestUnallocated: StudentRow[] },
   preferredOrder?: StudentRow[],
+  maxSameClassPerRoom = 1,
+  maxClassesPerRoom?: number | null,
 ): AllocationCollisionReport {
+  const limit = Math.max(1, Math.floor(maxSameClassPerRoom || 1));
+  const classLimit = maxClassesPerRoom != null && Number(maxClassesPerRoom) > 0 ? Math.floor(Number(maxClassesPerRoom)) : null;
   const byLevel = new Map<string, StudentRow[]>();
   const byClass = new Map<string, StudentRow[]>();
   for (const s of students) {
@@ -608,14 +678,14 @@ function buildAllocationCollisionReport(
     byClass.get(classKey)!.push(s);
   }
   const classLevelCounts = [...byLevel.entries()]
-    .map(([classLevel, arr]) => ({ classLevel, count: arr.length, roomsNeeded: arr.length }))
+    .map(([classLevel, arr]) => ({ classLevel, count: arr.length, roomsNeeded: Math.ceil(arr.length / limit) }))
     .sort((a, b) => b.count - a.count || a.classLevel.localeCompare(b.classLevel));
   const classCounts = [...byClass.entries()]
     .map(([classKey, arr]) => ({
       classKey,
       className: arr[0]?.className || classKey,
       count: arr.length,
-      roomsNeeded: arr.length,
+      roomsNeeded: Math.ceil(arr.length / limit),
     }))
     .sort((a, b) => b.count - a.count || a.className.localeCompare(b.className));
   const largest = classLevelCounts[0] || { classLevel: '-', count: 0, roomsNeeded: 0 };
@@ -637,7 +707,7 @@ function buildAllocationCollisionReport(
     classLevels: [...r.levels].sort(),
   }));
 
-  const exceptionPreviewPlan = allocateWithMinimalExceptions(students, rooms, preferredOrder);
+  const exceptionPreviewPlan = allocateWithMinimalExceptions(students, rooms, preferredOrder, limit, classLimit);
   const exceptionPreview = exceptionPreviewPlan.exceptionStudents.map((s) => {
     const room = rooms.find((r) => r.id === s.roomKey);
     return {
@@ -651,16 +721,17 @@ function buildAllocationCollisionReport(
   });
 
   const suggestions: string[] = [];
-  if (largestClass.count > rooms.length) {
-    suggestions.push(`Largest class ${largestClass.className} has ${largestClass.count} students but only ${rooms.length} rooms are selected. Strict separation is mathematically impossible without more rooms or allowing the remaining students as exceptions.`);
-  } else if (largest.count > rooms.length) {
-    suggestions.push(`Largest class level ${largest.classLevel.toUpperCase()} has ${largest.count} students but only ${rooms.length} rooms are selected.`);
+  const maxPerClassCapacity = rooms.length * limit;
+  if (largestClass.count > maxPerClassCapacity) {
+    suggestions.push(`Largest class ${largestClass.className} has ${largestClass.count} students but the selected rooms can take at most ${maxPerClassCapacity} students from one class with the current limit (${limit} per room). Add rooms, increase room capacity, or increase the same-class limit.`);
+  } else if (largest.count > maxPerClassCapacity) {
+    suggestions.push(`Largest class level ${largest.classLevel.toUpperCase()} has ${largest.count} students but only ${maxPerClassCapacity} same-class seats are possible across ${rooms.length} room(s) at ${limit} per room.`);
   }
   if (totalCapacity < students.length) {
     suggestions.push(`Add ${students.length - totalCapacity} more seat(s) or additional rooms. Total capacity is ${totalCapacity} for ${students.length} students.`);
   }
   if (!suggestions.length) {
-    suggestions.push('Try Intelligent Auto-Fix, add more rooms/capacity, or allow only the remaining same-class students as a confirmed exception.');
+    suggestions.push('Try Intelligent Auto-Fix, add more rooms/capacity, increase the same-class limit, or allow only the remaining students as a confirmed exception.');
   }
 
   const collisions = strictResult.bestUnallocated.map((s) => ({
@@ -669,13 +740,50 @@ function buildAllocationCollisionReport(
     studentCode: s.studentCode ?? null,
     className: s.className,
     classLevel: classLevelKeyOf(s),
-    reason: `No available room can take ${s.fullName} (${s.className}) without putting two students of the same class together.`,
+    reason: `No available room can take ${s.fullName} (${s.className}) without exceeding the configured limit of ${limit} student(s) from the same class per room${classLimit ? ` or the max ${classLimit} class(es) per room` : ''}.`,
   }));
+
+  // Remaining-capacity placement plan: show where unassigned students can fit
+  // in existing room remaining capacity (respecting configured limits where possible).
+  const planRooms = roomState.map((r) => ({
+    roomKey: r.id,
+    roomName: r.roomName,
+    capacity: r.capacity,
+    used: r.count,
+    remaining: Math.max(0, r.capacity - r.count),
+    canTake: 0,
+    suggestedStudents: [] as Array<{ studentId: string; studentName: string; className: string }>,
+    _state: r,
+  }));
+  const unassignedLeft: StudentRow[] = [];
+  for (const s of strictResult.bestUnallocated) {
+    const ck = classKeyOf(s);
+    const eligible = planRooms
+      .filter((p) => p.remaining > 0 && roomCanTakeClass(p._state as RoomState, ck, limit, classLimit))
+      .sort((a, b) => (a._state.classCounts.get(ck) || 0) - (b._state.classCounts.get(ck) || 0) || b.remaining - a.remaining);
+    let target = eligible[0];
+    if (!target) target = planRooms.filter((p) => p.remaining > 0).sort((a, b) => b.remaining - a.remaining)[0];
+    if (target) {
+      addToRoomState(target._state as RoomState, s);
+      target.used += 1;
+      target.remaining -= 1;
+      target.canTake += 1;
+      target.suggestedStudents.push({ studentId: s.id, studentName: s.fullName, className: s.className });
+    } else {
+      unassignedLeft.push(s);
+    }
+  }
+  const remainingCapacityPlan = planRooms.map(({ _state, ...rest }) => rest).filter((r) => r.canTake > 0 || r.remaining > 0);
+  if (unassignedLeft.length > 0) {
+    suggestions.unshift(`No remaining room capacity can take ${unassignedLeft.length} student(s). Add room(s) or increase capacities.`);
+  } else if (strictResult.bestUnallocated.length > 0) {
+    suggestions.unshift('Remaining students can fit in existing room capacities. Review the remaining-capacity placement plan below or use Intelligent Auto-Fix/exception to save it.');
+  }
 
   const canResolveWithExceptions = totalCapacity >= students.length;
   const message = canResolveWithExceptions
-    ? `Strict mixing could not place ${collisions.length} student(s) without putting two students of the same class in one room. Use Intelligent Auto-Fix to try other arrangements, or allow only these remaining students as a confirmed exception.`
-    : `Not enough examination room capacity. Need ${students.length} seats but only ${totalCapacity} available.`;
+    ? `Allocation could not place ${collisions.length} student(s) while respecting current room rules. Remaining room capacity can accommodate them; review the placement plan below or allow confirmed exceptions.`
+    : `Not enough examination room capacity. Need ${students.length} seats but only ${totalCapacity} available. Add ${students.length - totalCapacity} more seat(s) or additional rooms.`;
 
   return {
     message,
@@ -685,6 +793,8 @@ function buildAllocationCollisionReport(
     allocatedStudents: students.length - strictResult.bestUnallocated.length,
     unallocatedStudents: strictResult.bestUnallocated.length,
     remainingSeats,
+    maxSameClassPerRoom: limit,
+    maxClassesPerRoom: classLimit,
     largestClassLevel: { key: largest.classLevel, count: largest.count },
     largestClass: { key: largestClass.classKey, name: largestClass.className, count: largestClass.count },
     collisions,
@@ -694,6 +804,7 @@ function buildAllocationCollisionReport(
     canResolveWithExceptions,
     minimumExceptionStudents: exceptionPreviewPlan.exceptionCount,
     exceptionPreview,
+    remainingCapacityPlan,
     suggestions,
   };
 }
@@ -701,10 +812,12 @@ function buildAllocationCollisionReport(
 function assignRoomsNoSameLevel(
   students: StudentRow[],
   rooms: Array<{ id: string; capacity: number; roomName?: string }>,
+  maxSameClassPerRoom = 1,
+  maxClassesPerRoom?: number | null,
 ): AllocatedStudent[] {
-  const strict = tryStrictAllocationWithRepair(students, rooms);
+  const strict = tryStrictAllocationWithRepair(students, rooms, undefined, maxSameClassPerRoom, maxClassesPerRoom);
   if (strict.ok) return strict.assigned;
-  const report = buildAllocationCollisionReport(students, rooms, strict);
+  const report = buildAllocationCollisionReport(students, rooms, strict, undefined, maxSameClassPerRoom, maxClassesPerRoom);
   const err: any = new AppError(409, report.message);
   err.details = { collisionReport: report };
   throw err;
@@ -1016,6 +1129,8 @@ export class ExaminationListService {
     participatingClassIds: string[];
     distributionMethod: 'KEEP_CLASS' | 'MIX_CLASSES';
     mixQuantity?: number | null;
+    maxSameClassPerRoom?: number | null;
+    maxClassesPerRoom?: number | null;
     allowSameClassExceptions?: boolean;
     dryRun?: boolean;
   }) {
@@ -1071,43 +1186,70 @@ export class ExaminationListService {
     const roomDefs = roomsInput.map((r, i) => ({ id: roomKeys[i], capacity: r.capacity, roomName: r.roomName }));
 
     const allParticipants = [...studentsByClass.values()].flatMap((l) => l);
+    const tenantSettings = await prisma.tenant.findUnique({
+      where: { organizationId },
+      select: { examinationAllocationSettings: true },
+    });
+    const allocationSettings = parseExaminationAllocationSettings(tenantSettings?.examinationAllocationSettings);
+    const maxSameClassPerRoom = Math.max(
+      1,
+      Math.floor(Number(body.maxSameClassPerRoom) || allocationSettings.maxSameClassPerRoom || 1),
+    );
+    const rawMaxClasses = body.maxClassesPerRoom ?? allocationSettings.maxClassesPerRoom;
+    const maxClassesPerRoom =
+      rawMaxClasses === null || rawMaxClasses === undefined || rawMaxClasses === ('' as any)
+        ? null
+        : Math.max(1, Math.floor(Number(rawMaxClasses) || 0)) || null;
     // Intelligent mixing: build a class-level round-robin order so consecutive
     // students come from different classes/streams. Rooms are then filled in
     // that order, which prevents one room from collecting all S1 streams.
+    const effectiveMixQuantity = body.mixQuantity && body.mixQuantity > 0
+      ? Math.floor(body.mixQuantity)
+      : maxSameClassPerRoom;
     const preferredOrder = body.distributionMethod === 'MIX_CLASSES'
-      ? buildMixedOrder(allParticipants, body.mixQuantity && body.mixQuantity > 0 ? body.mixQuantity : 1)
+      ? buildMixedOrder(allParticipants, effectiveMixQuantity)
       : undefined;
-    const strictResult = tryStrictAllocationWithRepair(allParticipants, roomDefs, preferredOrder);
+    const strictResult = tryStrictAllocationWithRepair(allParticipants, roomDefs, preferredOrder, maxSameClassPerRoom, maxClassesPerRoom);
 
     let assigned: AllocatedStudent[] = [];
     let exceptionCount = 0;
     let exceptionStudents: AllocatedStudent[] = [];
-    let allocationMeta: any = { strategy: 'strict', autoFixAttempted: true, exceptionCount: 0 };
+    let allocationMeta: any = { strategy: 'strict', autoFixAttempted: true, exceptionCount: 0, maxSameClassPerRoom, maxClassesPerRoom };
 
     if (strictResult.ok) {
       assigned = strictResult.assigned;
-    } else if (body.allowSameClassExceptions) {
-      const ex = allocateWithMinimalExceptions(allParticipants, roomDefs, preferredOrder);
-      assigned = ex.assigned;
-      exceptionCount = ex.exceptionCount;
-      exceptionStudents = ex.exceptionStudents;
-      allocationMeta = {
-        strategy: 'strict-with-exceptions',
-        autoFixAttempted: true,
-        exceptionCount,
-        exceptions: exceptionStudents.map((s) => ({
-          studentId: s.id,
-          studentName: s.fullName,
-          className: s.className,
-          classLevel: classLevelKeyOf(s),
-          roomKey: s.roomKey,
-        })),
-      };
     } else {
-      const report = buildAllocationCollisionReport(allParticipants, roomDefs, strictResult, preferredOrder);
-      const err: any = new AppError(409, report.message);
-      err.details = { collisionReport: report };
-      throw err;
+      const report = buildAllocationCollisionReport(allParticipants, roomDefs, strictResult, preferredOrder, maxSameClassPerRoom, maxClassesPerRoom);
+      if (report.canResolveWithExceptions) {
+        // Capacity exists: place remaining students into remaining room capacity.
+        // This is reported explicitly (not silent) via allocationMeta.
+        const ex = allocateWithMinimalExceptions(allParticipants, roomDefs, preferredOrder, maxSameClassPerRoom, maxClassesPerRoom);
+        assigned = ex.assigned;
+        exceptionCount = ex.exceptionCount;
+        exceptionStudents = ex.exceptionStudents;
+        allocationMeta = {
+          strategy: body.allowSameClassExceptions ? 'strict-with-exceptions' : 'remaining-capacity-overflow',
+          autoFixAttempted: true,
+          exceptionCount,
+          maxSameClassPerRoom,
+          maxClassesPerRoom,
+          remainingCapacityOverflow: !body.allowSameClassExceptions,
+          overflowNote: !body.allowSameClassExceptions
+            ? `${exceptionCount} student(s) were placed into remaining room capacity because strict class/stream limits could not fit them in empty rooms. Review the room allocation summary.`
+            : undefined,
+          exceptions: exceptionStudents.map((s) => ({
+            studentId: s.id,
+            studentName: s.fullName,
+            className: s.className,
+            classLevel: classLevelKeyOf(s),
+            roomKey: s.roomKey,
+          })),
+        };
+      } else {
+        const err: any = new AppError(409, report.message);
+        err.details = { collisionReport: report };
+        throw err;
+      }
     }
 
     const seenStudent = new Set<string>();
@@ -1154,7 +1296,9 @@ export class ExaminationListService {
         academicYear,
         term,
         distributionMethod: body.distributionMethod,
-        allowSameClassExceptions: !!body.allowSameClassExceptions,
+        maxSameClassPerRoom,
+        maxClassesPerRoom,
+        allowSameClassExceptions: !!body.allowSameClassExceptions || exceptionCount > 0,
         exceptionCount,
         allocationMeta,
         totalStudents: totalParticipants,
@@ -1279,11 +1423,13 @@ export class ExaminationListService {
     const effectiveCount = target.id === alloc.roomId ? currentCount : currentCount + 1;
     if (effectiveCount > target.capacity) throw new AppError(409, `Room ${target.roomName} is at full capacity`);
     // Part-5 backend validation
+    const tenantSettings = await prisma.tenant.findUnique({ where: { organizationId }, select: { examinationAllocationSettings: true } });
+    const allocSettings = parseExaminationAllocationSettings(tenantSettings?.examinationAllocationSettings);
     const studentsForCheck = [
       ...othersInTarget.map((a) => ({ classLevel: (a as any).classLevel ?? null, className: a.className, classId: a.classId, studentName: a.studentName })),
       { classLevel: (alloc as any).classLevel ?? null, className: alloc.className, classId: alloc.classId, studentName: alloc.studentName },
     ];
-    const conflict = sameLevelConflictMessage(target.roomName, studentsForCheck);
+    const conflict = sameLevelConflictMessage(target.roomName, studentsForCheck, allocSettings.maxSameClassPerRoom, allocSettings.maxClassesPerRoom);
     if (conflict && !body.allowSameClassException) throw new AppError(409, conflict);
     await prisma.examinationAllocation.update({
       where: { id: alloc.id },
@@ -1329,12 +1475,14 @@ export class ExaminationListService {
       throw new AppError(409, detail);
     }
 
-    // Part-5 backend validation: no two students of the same class level in one room
+    // Backend validation: respect configured same-class-per-room limit.
+    const tenantSettings = await prisma.tenant.findUnique({ where: { organizationId }, select: { examinationAllocationSettings: true } });
+    const allocSettings = parseExaminationAllocationSettings(tenantSettings?.examinationAllocationSettings);
     const studentsForCheck = [
       ...room.allocations.map((a) => ({ classLevel: (a as any).classLevel ?? null, className: a.className, classId: a.classId, studentName: a.studentName })),
       ...selected.map((student) => ({ classLevel: student.classLevel ?? classLevelKeyOf(student) ?? null, className: student.className, classId: student.classId, studentName: student.fullName })),
     ];
-    const conflict = sameLevelConflictMessage(room.roomName, studentsForCheck);
+    const conflict = sameLevelConflictMessage(room.roomName, studentsForCheck, allocSettings.maxSameClassPerRoom, allocSettings.maxClassesPerRoom);
     if (conflict && !body.allowSameClassException) throw new AppError(409, conflict);
 
     const classSeen = new Set(room.allocations.map((a) => classKeyOf({ classId: a.classId, className: a.className })).filter(Boolean));
@@ -1405,12 +1553,14 @@ export class ExaminationListService {
       throw new AppError(409, detail);
     }
 
+    const tenantSettings = await prisma.tenant.findUnique({ where: { organizationId }, select: { examinationAllocationSettings: true } });
+    const allocSettings = parseExaminationAllocationSettings(tenantSettings?.examinationAllocationSettings);
     assertRoomNoSameLevel(roomName, selectedStudents.map((student) => ({
       classLevel: student.classLevel ?? classLevelKeyOf(student) ?? null,
       className: student.className,
       classId: student.classId,
       studentName: student.fullName,
-    })));
+    })), false, allocSettings.maxSameClassPerRoom, allocSettings.maxClassesPerRoom);
 
     const invigilatorIds = Array.from(new Set((body.invigilatorIds || []).map((s) => String(s)).filter(Boolean)));
 

@@ -6,6 +6,7 @@ import { classCategoryMatchesTemplateLevel } from '../utils/education-level';
 import { rankStudentResults } from '../utils/student-result-ranking';
 import {
   assertOwnRecord,
+  currentAcademicScope,
   mergeOwnData,
 } from '../middleware/academic-scope';
 
@@ -16,6 +17,27 @@ function applyTemplateTermFilter(where: Record<string, unknown>, term: string) {
   } else {
     where.OR = [{ term: t }, { term: 'Annual' }];
   }
+}
+
+/**
+ * Assessment templates are shared academic configuration. A teacher with
+ * own-data scope must still see ACTIVE templates created by the Academic
+ * head/DOS; otherwise class components silently disappear from TichaPortal.
+ * Drafts remain private to their creator.
+ */
+function withSharedActiveTemplates<T extends Record<string, unknown>>(where: T): T {
+  const scope = currentAcademicScope();
+  if (!scope || scope.seeAll) return where;
+  const visibility = {
+    OR: [{ createdBy: scope.userId }, { createdBy: null }, { status: 'ACTIVE' }],
+  };
+  const existingAnd = (where as Record<string, unknown>).AND;
+  const AND = Array.isArray(existingAnd)
+    ? [...existingAnd, visibility]
+    : existingAnd
+      ? [existingAnd, visibility]
+      : [visibility];
+  return { ...where, AND } as T;
 }
 
 export class AssessmentTemplateService {
@@ -171,7 +193,7 @@ export class AssessmentTemplateService {
     if (filters?.academicLevel) where.academicLevel = filters.academicLevel;
 
     return prisma.assessmentTemplate.findMany({
-      where: mergeOwnData(where),
+      where: withSharedActiveTemplates(where),
       include: {
         components: { orderBy: { sortOrder: 'asc' } },
         assignments: {
@@ -184,7 +206,7 @@ export class AssessmentTemplateService {
 
   async getById(id: string, organizationId: string) {
     const template = await prisma.assessmentTemplate.findFirst({
-      where: mergeOwnData({ id, organizationId }),
+      where: withSharedActiveTemplates({ id, organizationId }),
       include: {
         components: { orderBy: { sortOrder: 'asc' } },
         assignments: {

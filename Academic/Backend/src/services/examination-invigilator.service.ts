@@ -18,6 +18,24 @@ function toDateKey(value: Date | string) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
+function kigaliNowParts(d = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Kigali',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  const hour = get('hour') === '24' ? '00' : get('hour');
+  return {
+    dateKey: `${get('year')}-${get('month')}-${get('day')}`,
+    minutes: Number(hour) * 60 + Number(get('minute')),
+  };
+}
+
 function atNoonUtc(value: string) {
   return new Date(`${toDateKey(value)}T12:00:00.000Z`);
 }
@@ -47,6 +65,27 @@ function findSessionSlot(slots: any[], date: string, session?: 'MORNING' | 'AFTE
   const matches = daySlots.filter((slot) => slot.session === session);
   if (matches.length > 1) throw new AppError(400, 'sessionCode is required when multiple sessions share this period');
   return matches[0] || null;
+}
+
+function resolveSessionContext(
+  list: any,
+  examDate: string,
+  requestedSession?: 'MORNING' | 'AFTERNOON',
+  requestedSessionCode?: string,
+) {
+  const dateKey = toDateKey(examDate);
+  const timetableSlots = list?.examinationTimetable?.slots || [];
+  const slot = findSessionSlot(timetableSlots, dateKey, requestedSession, requestedSessionCode);
+  if (requestedSessionCode && timetableSlots.some((item: any) => toDateKey(item.examDate) === dateKey) && !slot) {
+    throw new AppError(404, 'Examination session not found');
+  }
+  const sessionCode = requestedSessionCode || (slot ? sessionCodeOf(slot) : requestedSession);
+  const session = slot?.session || requestedSession;
+  if (!session || !sessionCode) throw new AppError(404, 'Examination session not found');
+  const sessionName = slot ? sessionNameOf(slot) : session === 'MORNING' ? 'Morning' : 'Afternoon';
+  const startTime = slot?.startTime || (session === 'MORNING' ? '08:00' : '14:00');
+  const endTime = slot?.endTime || (session === 'MORNING' ? '10:00' : '16:00');
+  return { dateKey, slot, session, sessionCode, sessionName, startTime, endTime };
 }
 
 async function getTeachers(organizationId: string) {
@@ -787,28 +826,205 @@ export class ExaminationInvigilatorService {
     if (!list) throw new AppError(404, 'Examination list not found');
     const room = (list.rooms || []).find((r: any) => r.id === roomId);
     if (!room) throw new AppError(404, 'Room not found');
-    const dateKey = toDateKey(examDate);
-    const timetableSlots = list.examinationTimetable?.slots || [];
-    const slot = findSessionSlot(timetableSlots, dateKey, requestedSession, requestedSessionCode);
-    if (requestedSessionCode && timetableSlots.some((item: any) => toDateKey(item.examDate) === dateKey) && !slot) {
-      throw new AppError(404, 'Examination session not found');
-    }
-    const sessionCode = requestedSessionCode || (slot ? sessionCodeOf(slot) : requestedSession!);
-    const session = slot?.session || requestedSession;
-    if (!session) throw new AppError(404, 'Examination session not found');
-    const sessionName = slot ? sessionNameOf(slot) : session === 'MORNING' ? 'Morning' : 'Afternoon';
-    const startTime = slot?.startTime || (session === 'MORNING' ? '08:00' : '14:00');
-    const endTime = slot?.endTime || (session === 'MORNING' ? '10:00' : '16:00');
-    const existing = await prisma.examinationAttendance.findMany({ where: { organizationId, examinationListId, roomId, examDate: atNoonUtc(dateKey), sessionCode } });
+    const sessionCtx = resolveSessionContext(list, examDate, requestedSession, requestedSessionCode);
+    const { dateKey, session, sessionCode, sessionName, startTime, endTime } = sessionCtx;
+    const examDateValue = atNoonUtc(dateKey);
+
+    const [existing, issues] = await Promise.all([
+      prisma.examinationAttendance.findMany({ where: { organizationId, examinationListId, roomId, examDate: examDateValue, sessionCode } }),
+      prisma.examinationAttendanceIssue.findMany({
+        where: { organizationId, examinationListId, roomId, examDate: examDateValue, sessionCode },
+        orderBy: { reportedAt: 'desc' },
+      }),
+    ]);
     const byStudent = new Map(existing.map((r: any) => [r.studentId, r]));
+    const issuesByStudent = new Map<string, any[]>();
+    for (const issue of issues) {
+      const listForStudent = issuesByStudent.get(issue.studentId) || [];
+      listForStudent.push(issue);
+      issuesByStudent.set(issue.studentId, listForStudent);
+    }
     const students = ((room as any).allocations || []).map((a: any) => {
       const rec = byStudent.get(a.studentId);
-      return { studentId: a.studentId, studentCode: a.studentCode || null, studentName: a.studentName, classId: a.classId, className: a.className, status: rec?.status || null, markedAt: rec?.markedAt || null, markedByName: rec?.markedByName || null, notes: rec?.notes || null };
+      const studentIssues = issuesByStudent.get(a.studentId) || [];
+      return {
+        studentId: a.studentId,
+        studentCode: a.studentCode || null,
+        studentName: a.studentName,
+        classId: a.classId,
+        className: a.className,
+        status: rec?.status || null,
+        markedAt: rec?.markedAt || null,
+        markedByName: rec?.markedByName || null,
+        notes: rec?.notes || null,
+        issues: studentIssues,
+        issueCount: studentIssues.length,
+        hasIssue: studentIssues.length > 0,
+      };
     });
-    return { examinationListId, roomId, roomName: room.roomName, roomNumber: (room as any).roomNumber || null, examDate: dateKey, session, sessionCode, sessionName, startTime, endTime, students };
+    return {
+      examinationListId,
+      roomId,
+      roomName: room.roomName,
+      roomNumber: (room as any).roomNumber || null,
+      listCode: (list as any).listCode || null,
+      examinationName: (list as any).examinationName || null,
+      examDate: dateKey,
+      session,
+      sessionCode,
+      sessionName,
+      startTime,
+      endTime,
+      students,
+      issues,
+    };
   }
 
-  async markExamAttendance(organizationId: string, actor: { id?: string; name?: string }, body: { examinationListId: string; roomId: string; examDate: string; session?: 'MORNING'|'AFTERNOON'; sessionCode?: string; records: Array<{ studentId: string; status: 'PRESENT'|'ABSENT'|'LATE'|'EXCUSED'; notes?: string }> }) {
+  async reportExamAttendanceIssue(
+    organizationId: string,
+    reporter: { id?: string; name?: string; role?: string | null },
+    body: {
+      examinationListId: string;
+      roomId: string;
+      examDate: string;
+      session?: 'MORNING' | 'AFTERNOON';
+      sessionCode?: string;
+      studentId: string;
+      issueDescription: string;
+    },
+  ) {
+    const { examinationListId, roomId, examDate, session: requestedSession, sessionCode: requestedSessionCode, studentId } = body || ({} as any);
+    const issueDescription = String(body?.issueDescription || '').trim();
+    if (!examinationListId || !roomId || !examDate || !studentId) {
+      throw new AppError(400, 'examinationListId, roomId, examDate and studentId are required');
+    }
+    if (!requestedSession && !requestedSessionCode) throw new AppError(400, 'sessionCode is required');
+    if (!issueDescription) throw new AppError(400, 'Issue description is required');
+
+    const list = await prisma.examinationList.findFirst({
+      where: { id: examinationListId, organizationId },
+      include: { rooms: { include: { allocations: true } }, examinationTimetable: { include: { slots: true } } },
+    });
+    if (!list) throw new AppError(404, 'Examination list not found');
+    const room = (list.rooms || []).find((r: any) => r.id === roomId);
+    if (!room) throw new AppError(404, 'Room not found');
+    const alloc = ((room as any).allocations || []).find((a: any) => a.studentId === studentId);
+    if (!alloc) throw new AppError(404, 'Student is not allocated to this examination room');
+
+    const sessionCtx = resolveSessionContext(list, examDate, requestedSession, requestedSessionCode);
+    return prisma.examinationAttendanceIssue.create({
+      data: {
+        organizationId,
+        examinationListId,
+        roomId,
+        roomName: room.roomName,
+        roomNumber: (room as any).roomNumber || null,
+        listCode: (list as any).listCode || null,
+        studentId,
+        studentCode: alloc.studentCode || null,
+        studentName: alloc.studentName || 'Student',
+        classId: alloc.classId || null,
+        className: alloc.className || null,
+        examDate: atNoonUtc(sessionCtx.dateKey),
+        session: sessionCtx.session,
+        sessionCode: sessionCtx.sessionCode,
+        sessionName: sessionCtx.sessionName,
+        issueDescription,
+        reportedByUserId: reporter?.id || null,
+        reportedByName: reporter?.name || null,
+        reportedByRole: reporter?.role || null,
+      },
+    });
+  }
+
+  async listExamAttendanceIssues(organizationId: string, query: any = {}) {
+    const page = Math.max(1, parseInt(String(query.page || '1'), 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(String(query.limit || '20'), 10) || 20));
+    const where: any = { organizationId };
+    if (query.examinationListId) where.examinationListId = String(query.examinationListId);
+    if (query.examinationTypeId) {
+      const lists = await prisma.examinationList.findMany({ where: { organizationId, examinationTypeId: String(query.examinationTypeId) }, select: { id: true } });
+      where.examinationListId = { in: lists.map((l) => l.id) };
+    }
+    if (query.roomId) where.roomId = String(query.roomId);
+    if (query.studentId) where.studentId = String(query.studentId);
+    if (query.status && ['PENDING', 'UNDER_REVIEW', 'RESOLVED'].includes(String(query.status))) where.status = String(query.status);
+    if (query.examDate) where.examDate = atNoonUtc(toDateKey(query.examDate));
+    if (query.sessionCode) where.sessionCode = String(query.sessionCode);
+    else if (query.session && ['MORNING', 'AFTERNOON'].includes(String(query.session))) where.session = String(query.session);
+    if (query.search) {
+      const q = String(query.search).trim();
+      if (q) {
+        where.OR = [
+          { studentName: { contains: q, mode: 'insensitive' } },
+          { studentCode: { contains: q, mode: 'insensitive' } },
+          { className: { contains: q, mode: 'insensitive' } },
+          { issueDescription: { contains: q, mode: 'insensitive' } },
+          { reportedByName: { contains: q, mode: 'insensitive' } },
+          { roomName: { contains: q, mode: 'insensitive' } },
+        ];
+      }
+    }
+
+    const [total, rows, grouped, roomRows, sessionRows] = await Promise.all([
+      prisma.examinationAttendanceIssue.count({ where }),
+      prisma.examinationAttendanceIssue.findMany({
+        where,
+        orderBy: [{ reportedAt: 'desc' }, { studentName: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.examinationAttendanceIssue.groupBy({ by: ['status'], where, _count: { _all: true } }),
+      prisma.examinationListRoom.findMany({
+        where: { list: { organizationId, ...(query.examinationListId ? { id: String(query.examinationListId) } : {}) } },
+        select: { id: true, roomName: true, roomNumber: true },
+        orderBy: { roomName: 'asc' },
+      }),
+      prisma.examinationAttendanceIssue.findMany({
+        where: { organizationId, ...(query.examinationListId ? { examinationListId: String(query.examinationListId) } : {}) },
+        select: { examDate: true, session: true, sessionCode: true, sessionName: true },
+        distinct: ['examDate', 'sessionCode'],
+        orderBy: [{ examDate: 'desc' }, { sessionCode: 'asc' }],
+      }),
+    ]);
+
+    const stats = { total, pending: 0, underReview: 0, resolved: 0 };
+    for (const g of grouped as any[]) {
+      const c = g._count?._all || 0;
+      if (g.status === 'PENDING') stats.pending = c;
+      if (g.status === 'UNDER_REVIEW') stats.underReview = c;
+      if (g.status === 'RESOLVED') stats.resolved = c;
+    }
+    const roomMap = new Map<string, any>();
+    for (const r of roomRows as any[]) if (!roomMap.has(r.id)) roomMap.set(r.id, r);
+    const sessionMap = new Map<string, any>();
+    for (const s of sessionRows as any[]) {
+      const key = `${toDateKey(s.examDate)}|${s.sessionCode}`;
+      if (!sessionMap.has(key)) sessionMap.set(key, { examDate: toDateKey(s.examDate), session: s.session, sessionCode: s.sessionCode, sessionName: s.sessionName });
+    }
+
+    return {
+      rows,
+      stats,
+      pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+      filters: { rooms: [...roomMap.values()], sessions: [...sessionMap.values()] },
+    };
+  }
+
+  async markExamAttendance(
+    organizationId: string,
+    actor: { id?: string; name?: string; role?: string | null; canManualOverride?: boolean },
+    body: {
+      examinationListId: string;
+      roomId: string;
+      examDate: string;
+      session?: 'MORNING'|'AFTERNOON';
+      sessionCode?: string;
+      records: Array<{ studentId: string; status: 'PRESENT'|'ABSENT'|'LATE'|'EXCUSED'; notes?: string }>;
+      manualAttendance?: boolean;
+      reason?: string;
+    },
+  ) {
     const { examinationListId, roomId, examDate, session: requestedSession, sessionCode: requestedSessionCode, records } = body || ({} as any);
     if (!examinationListId || !roomId || !examDate || (!requestedSession && !requestedSessionCode)) throw new AppError(400, 'examinationListId, roomId, examDate and sessionCode are required');
     if (!Array.isArray(records)) throw new AppError(400, 'records array is required');
@@ -816,43 +1032,78 @@ export class ExaminationInvigilatorService {
     if (!list) throw new AppError(404, 'Examination list not found');
     const room = (list.rooms || []).find((r: any) => r.id === roomId);
     if (!room) throw new AppError(404, 'Room not found');
-    const dateKey = toDateKey(examDate);
-    const timetableSlots = list.examinationTimetable?.slots || [];
-    const slot = findSessionSlot(timetableSlots, dateKey, requestedSession, requestedSessionCode);
-    if (requestedSessionCode && timetableSlots.some((item: any) => toDateKey(item.examDate) === dateKey) && !slot) {
-      throw new AppError(404, 'Examination session not found');
+    const sessionCtx = resolveSessionContext(list, examDate, requestedSession, requestedSessionCode);
+    const { dateKey, session, sessionCode, sessionName, startTime, endTime } = sessionCtx;
+
+    const manual = !!body.manualAttendance;
+    if (manual && !actor?.canManualOverride) {
+      throw new AppError(403, 'You do not have permission to take manual examination attendance');
     }
-    const sessionCode = requestedSessionCode || (slot ? sessionCodeOf(slot) : requestedSession!);
-    const session = slot?.session || requestedSession;
-    if (!session) throw new AppError(404, 'Examination session not found');
-    const sessionName = slot ? sessionNameOf(slot) : session === 'MORNING' ? 'Morning' : 'Afternoon';
-    const startTime = slot?.startTime || (session === 'MORNING' ? '08:00' : '14:00');
-    const endTime = slot?.endTime || (session === 'MORNING' ? '10:00' : '16:00');
-    // enforce time window on exam date
-    const now = new Date();
-    const nowKeyDate = toDateKey(now);
+    const manualReason = String(body.reason || '').trim();
+    if (manual && !manualReason) {
+      throw new AppError(400, 'A reason is required for manual examination attendance');
+    }
+
+    // Regular invigilators are limited to the live exam window. Authorized
+    // DOS/admin users may bypass it through the audited manual flow.
+    // Use Rwanda (Africa/Kigali) time so exam windows match the timetable.
+    const kigaliNow = kigaliNowParts(new Date());
     const [sh, sm] = String(startTime).split(':').map(Number);
     const [eh, em] = String(endTime).split(':').map(Number);
-    const nowMins = now.getHours() * 60 + now.getMinutes();
-    const startMins = (sh||0)*60 + (sm||0);
-    const endMins = (eh||0)*60 + (em||0);
-    if (nowKeyDate !== dateKey || nowMins < startMins || nowMins > endMins) {
-      throw new AppError(400, `Attendance can only be marked during the exam time window (${dateKey} ${startTime}-${endTime})`);
+    const startMins = (sh || 0) * 60 + (sm || 0);
+    const endMins = (eh || 0) * 60 + (em || 0);
+    const outsideWindow = kigaliNow.dateKey !== dateKey || kigaliNow.minutes < startMins || kigaliNow.minutes > endMins;
+    if (outsideWindow && !manual) {
+      throw new AppError(400, `Attendance can only be marked during the exam time window (${dateKey} ${startTime}-${endTime} CAT/Rwanda)`);
     }
+
     const allowed = new Set(((room as any).allocations || []).map((a: any) => a.studentId));
+    const validStudentIds = records.map((r) => r.studentId).filter((id) => allowed.has(id));
+    const previousRows = validStudentIds.length
+      ? await prisma.examinationAttendance.findMany({
+          where: { organizationId, examinationListId, roomId, examDate: atNoonUtc(dateKey), sessionCode, studentId: { in: validStudentIds } },
+        })
+      : [];
+    const previousByStudent = new Map(previousRows.map((r: any) => [r.studentId, r]));
     const nowDate = new Date();
     const ops = [] as any[];
+    const auditRows = [] as any[];
+
     for (const rec of records) {
       if (!allowed.has(rec.studentId)) continue;
       const alloc = ((room as any).allocations || []).find((a: any) => a.studentId === rec.studentId);
       const status = ['PRESENT','ABSENT','LATE','EXCUSED'].includes(rec.status) ? rec.status : 'PRESENT';
+      const previous = previousByStudent.get(rec.studentId);
       ops.push(prisma.examinationAttendance.upsert({
         where: { examinationListId_roomId_examDate_sessionCode_studentId: { examinationListId, roomId, examDate: atNoonUtc(dateKey), sessionCode, studentId: rec.studentId } },
         update: { status: status as any, sessionName, notes: rec.notes || null, markedByUserId: actor?.id || null, markedByName: actor?.name || null, markedAt: nowDate },
         create: { organizationId, examinationListId, roomId, studentId: rec.studentId, studentCode: alloc?.studentCode || null, studentName: alloc?.studentName || 'Student', classId: alloc?.classId || null, className: alloc?.className || null, examDate: atNoonUtc(dateKey), session, sessionCode, sessionName, status: status as any, markedByUserId: actor?.id || null, markedByName: actor?.name || null, markedAt: nowDate, notes: rec.notes || null },
       }));
+
+      const changed = !previous || previous.status !== status;
+      if (manual || changed) {
+        auditRows.push({
+          organizationId,
+          examinationListId,
+          roomId,
+          studentId: rec.studentId,
+          studentName: alloc?.studentName || previous?.studentName || 'Student',
+          examDate: atNoonUtc(dateKey),
+          session,
+          sessionCode,
+          previousStatus: previous?.status || null,
+          newStatus: status,
+          actionType: manual ? (outsideWindow ? 'DOS_OVERRIDE' : 'MANUAL_MARK') : 'CORRECTION',
+          reason: manual ? manualReason : 'Attendance corrected',
+          performedByUserId: actor?.id || null,
+          performedByName: actor?.name || null,
+          performedByRole: actor?.role || null,
+          performedAt: nowDate,
+        });
+      }
     }
     if (ops.length) await prisma.$transaction(ops);
+    if (auditRows.length) await prisma.examinationAttendanceAuditLog.createMany({ data: auditRows });
     return this.getExamAttendance(organizationId, { examinationListId, roomId, examDate: dateKey, session, sessionCode });
   }
 
