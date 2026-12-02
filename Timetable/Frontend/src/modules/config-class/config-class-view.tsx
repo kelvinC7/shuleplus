@@ -1081,6 +1081,10 @@ function RegisterCourseModal({
   const [teachers, setTeachers] = useState<TeacherOption[]>([]);
   const [entries, setEntries] = useState<RegisterCourseEntry[]>(() => [newRegisterEntry()]);
   const [teacherCache, setTeacherCache] = useState<Record<string, TeacherOption[]>>({});
+  const [categoryMode, setCategoryMode] = useState(false);
+  const [selectedCategory, setSelectedCategory] = useState('');
+  const [bulkTeacherId, setBulkTeacherId] = useState('');
+  const [bulkTeacherName, setBulkTeacherName] = useState('');
 
   const selectedCourse = courseConfigs.find((c) => c.subjectName === subjectName);
   const rules = selectedCourse ? parseSchedulingRules(selectedCourse.schedulingRules) : null;
@@ -1117,11 +1121,26 @@ function RegisterCourseModal({
       setRoomRequirement('ANY');
       setEntries([newRegisterEntry()]);
       setTeacherCache({});
+      setCategoryMode(false);
+      setSelectedCategory('');
+      setBulkTeacherId('');
+      setBulkTeacherName('');
     }
   }, [open, editRow, courseConfigs]);
 
   const readyEntryCount = entries.filter((e) => e.courseConfigId && e.teacherUserId).length;
   const registeredCodeSet = useMemo(() => new Set(registeredCourseCodes), [registeredCourseCodes]);
+  const categoryOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of courseConfigs) {
+      const cat = (c.category ?? '').trim();
+      if (!cat) continue;
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([value, count]) => ({ value, label: `${value} (${count})` }));
+  }, [courseConfigs]);
 
   function coursesForEntry(entryId: string) {
     const pickedElsewhere = new Set(
@@ -1175,6 +1194,33 @@ function RegisterCourseModal({
       });
     }
   }, [open, editRow, entrySubjectKey, term, academicYear]);
+
+  useEffect(() => {
+    if (!open || editRow || !categoryMode) return;
+    const cat = selectedCategory.trim().toLowerCase();
+    if (!cat) {
+      setEntries([newRegisterEntry()]);
+      return;
+    }
+    const inCategory = courseConfigs
+      .filter((c) => (c.category ?? '').trim().toLowerCase() === cat)
+      .filter((c) => c.id && !registeredCodeSet.has(c.courseCode ?? ''))
+      .sort((a, b) => a.subjectName.localeCompare(b.subjectName));
+    setEntries((prev) => {
+      const byCourse = new Map(prev.map((e) => [e.courseConfigId, e]));
+      const next = inCategory.map((c) => {
+        const existing = c.id ? byCourse.get(c.id) : undefined;
+        return existing ?? {
+          localId: `${c.id}-${Math.random().toString(36).slice(2, 8)}`,
+          courseConfigId: c.id ?? '',
+          subjectName: c.subjectName,
+          teacherUserId: bulkTeacherId || '',
+          teacherName: bulkTeacherName || '',
+        };
+      });
+      return next.length ? next : [newRegisterEntry()];
+    });
+  }, [open, editRow, categoryMode, selectedCategory, courseConfigs, registeredCodeSet, bulkTeacherId, bulkTeacherName]);
 
   async function handleRegisterAll() {
     if (!className) return;
@@ -1337,6 +1383,82 @@ function RegisterCourseModal({
       <div className="space-y-4">
         {!editRow ? (
           <>
+            <div className="rounded-2xl border border-border bg-slate-50/70 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-navy">Register by category</p>
+                  <p className="text-xs text-muted">Turn on to pick a category and register all its courses at once.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !categoryMode;
+                    setCategoryMode(next);
+                    setSelectedCategory('');
+                    setBulkTeacherId('');
+                    setBulkTeacherName('');
+                    setEntries([newRegisterEntry()]);
+                  }}
+                  className={`relative inline-flex h-7 w-12 items-center rounded-full transition ${categoryMode ? 'bg-navy' : 'bg-slate-300'}`}
+                  aria-pressed={categoryMode}
+                >
+                  <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${categoryMode ? 'translate-x-6' : 'translate-x-1'}`} />
+                </button>
+              </div>
+
+              {categoryMode ? (
+                <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                  <SearchableSelectField
+                    compact
+                    label="Category"
+                    value={selectedCategory}
+                    onChange={(v) => {
+                      setSelectedCategory(v);
+                      setBulkTeacherId('');
+                      setBulkTeacherName('');
+                    }}
+                    placeholder="Select category..."
+                    searchPlaceholder="Search categories..."
+                    options={[{ value: '', label: 'Select category…' }, ...categoryOptions]}
+                  />
+                  <div className="rounded-xl border border-primary/15 bg-white px-3 py-2.5 text-xs text-muted">
+                    <p className="font-semibold text-navy">Courses in category</p>
+                    <p className="mt-1">
+                      {selectedCategory
+                        ? `${entries.filter((e) => e.courseConfigId).length} course(s) ready to assign. Choose a teacher for each course below.`
+                        : 'Choose a category to load its courses.'}
+                    </p>
+                    {selectedCategory ? (
+                      <div className="mt-2">
+                        <label className="mb-1 block text-[11px] font-semibold text-muted">Apply teacher to all</label>
+                        <select
+                          className="input !py-1.5 !text-xs"
+                          value={bulkTeacherId}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            const allOpts = Object.values(teacherCache).flat();
+                            const t = allOpts.find((x) => x.teacherUserId === id);
+                            setBulkTeacherId(id);
+                            setBulkTeacherName(t?.teacherName ?? '');
+                            if (id) {
+                              setEntries((prev) => prev.map((en) => en.courseConfigId ? ({ ...en, teacherUserId: id, teacherName: t?.teacherName ?? '' }) : en));
+                            }
+                          }}
+                        >
+                          <option value="">Select teacher…</option>
+                          {[...new Map(Object.values(teacherCache).flat().map((t) => [t.teacherUserId, t])).values()]
+                            .sort((a, b) => a.teacherName.localeCompare(b.teacherName))
+                            .map((t) => (
+                              <option key={t.teacherUserId} value={t.teacherUserId}>{t.teacherName}</option>
+                            ))}
+                        </select>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
             {registeredCourses.length > 0 ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50/90 px-3 py-2.5">
                 <p className="text-[10px] font-bold uppercase tracking-wide text-muted">Already on this class</p>
@@ -1397,15 +1519,24 @@ function RegisterCourseModal({
                       ) : null}
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <SearchableSelectField
-                        compact
-                        label="Course"
-                        value={entry.courseConfigId}
-                        onChange={(v) => updateEntry(entry.localId, { courseConfigId: v })}
-                        placeholder="Select course..."
-                        searchPlaceholder="Search courses..."
-                        options={courseOpts}
-                      />
+                      {categoryMode ? (
+                        <div>
+                          <label className="mb-1.5 block text-xs font-semibold text-muted">Course</label>
+                          <div className="rounded-xl border border-border bg-slate-50 px-3 py-2.5 text-sm font-semibold text-navy">
+                            {cfg?.courseCode ? `${cfg.courseCode} · ` : ''}{entry.subjectName || 'Course'}
+                          </div>
+                        </div>
+                      ) : (
+                        <SearchableSelectField
+                          compact
+                          label="Course"
+                          value={entry.courseConfigId}
+                          onChange={(v) => updateEntry(entry.localId, { courseConfigId: v })}
+                          placeholder="Select course..."
+                          searchPlaceholder="Search courses..."
+                          options={courseOpts}
+                        />
+                      )}
                       <SearchableSelectField
                         compact
                         label="Teacher"
@@ -1434,14 +1565,16 @@ function RegisterCourseModal({
               })}
             </div>
 
-            <button
-              type="button"
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-primary/40 bg-primary/5 py-3 text-sm font-semibold text-navy transition hover:border-primary/60 hover:bg-primary/10"
-              onClick={addAnotherEntry}
-            >
-              <UserPlus size={18} className="text-primary" />
-              Add another course
-            </button>
+            {!categoryMode ? (
+              <button
+                type="button"
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-primary/40 bg-primary/5 py-3 text-sm font-semibold text-navy transition hover:border-primary/60 hover:bg-primary/10"
+                onClick={addAnotherEntry}
+              >
+                <UserPlus size={18} className="text-primary" />
+                Add another course
+              </button>
+            ) : null}
           </>
         ) : (
           <>

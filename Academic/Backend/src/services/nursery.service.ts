@@ -297,6 +297,7 @@ type TimetableCourseOption = {
   subjectName: string;
   courseCode: string | null;
   defaultCourseMarks: number | null;
+  category: string | null;
 };
 
 function normCourseName(value: string) {
@@ -344,6 +345,7 @@ async function loadTimetableCourses(
         subjectName,
         courseCode: course.courseCode?.trim() || null,
         defaultCourseMarks: Number.isFinite(dcm) && dcm > 0 ? dcm : null,
+        category: typeof course.category === 'string' && course.category.trim() ? course.category.trim() : null,
       });
     }
     return courses.length ? courses : null;
@@ -436,7 +438,8 @@ async function resolveSubjectConfigs(
       resolved.push({
         subjectId,
         subjectName: course.subjectName,
-        learningArea: override?.learningArea?.trim() || inferLearningArea(course.subjectName),
+        learningArea:
+          override?.learningArea?.trim() || course.category?.trim() || inferLearningArea(course.subjectName),
         maxMark:
           course.defaultCourseMarks ??
           (typeof academicDefault === 'number' && academicDefault > 0

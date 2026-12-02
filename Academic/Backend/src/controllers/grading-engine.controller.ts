@@ -289,6 +289,24 @@ export class GradingEngineController {
     }
   }
 
+  async upsertSubjectCategoryService(req: Request, res: Response, next: NextFunction) {
+    try {
+      const orgId = orgIdOf(req);
+      const body = req.body as { subjectName?: string; category?: string | null };
+      if (!body.subjectName?.trim()) {
+        res.status(400).json({ message: 'subjectName is required' });
+        return;
+      }
+      const data = await gradingEngineService.upsertSubjectCategoryByName(orgId, {
+        subjectName: body.subjectName,
+        category: body.category ?? null,
+      });
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async getAcademicDashboard(req: Request, res: Response, next: NextFunction) {
     try {
       const orgId = orgIdOf(req);

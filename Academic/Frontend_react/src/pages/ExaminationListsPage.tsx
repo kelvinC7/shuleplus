@@ -56,6 +56,8 @@ import SearchIcon from '@mui/icons-material/Search';
 import ManageSearchOutlinedIcon from '@mui/icons-material/ManageSearchOutlined';
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
 import { useOrgAcademicPeriod } from '@/contexts/academic-settings-context';
+import ExaminationAttendanceTab from '@/components/ExaminationAttendanceTab';
+import ExaminationRoomAttendanceSheetTab from '@/components/ExaminationRoomAttendanceSheetTab';
 import { useAuth } from '@/contexts/auth-context';
 import { toast } from '@/lib/toast';
 import { jsPDF } from 'jspdf';
@@ -211,6 +213,7 @@ export default function ExaminationListsPage() {
   const [dashboard, setDashboard] = useState<Awaited<ReturnType<typeof getExaminationListsDashboard>> | null>(null);
   const [detail, setDetail] = useState<ExaminationList | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailTab, setDetailTab] = useState<'rooms' | 'attendance'>('rooms');
   const [roomSearch, setRoomSearch] = useState('');
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -253,6 +256,8 @@ export default function ExaminationListsPage() {
   const [filterExamTypeId, setFilterExamTypeId] = useState('');
   const [examTypes, setExamTypes] = useState<Array<{ id: string; name: string }>>([]);
   const [roomEditMode, setRoomEditMode] = useState(false);
+  const [roomAttendanceMode, setRoomAttendanceMode] = useState(false);
+  const [roomSheetMode, setRoomSheetMode] = useState(false);
   const [availableStudents, setAvailableStudents] = useState<Array<{ id: string; studentCode?: string | null; fullName: string; classId?: string; className: string }>>([]);
   const [availableStudentsLoading, setAvailableStudentsLoading] = useState(false);
   const [availableStudentsError, setAvailableStudentsError] = useState('');
@@ -340,6 +345,7 @@ export default function ExaminationListsPage() {
 
   async function viewListDetail(id: string) {
     setDetailLoading(true);
+    setDetailTab('rooms');
     try {
       const d = await getExaminationList(id);
       setDetail(d);
@@ -1014,7 +1020,9 @@ export default function ExaminationListsPage() {
       const room = roomsToPrint[idx];
       if (idx > 0) doc.addPage();
       const allocs = room.allocations || [];
-      const publicRoomUrl = `${window.location.origin}/exam-room/${detail.id}/${room.id}?code=${encodeURIComponent(listCode(detail))}`;
+      const academicBase = (import.meta.env.VITE_ACADEMIC_PUBLIC_URL || '').replace(/\/$/, '');
+      const publicBase = academicBase || (window.location.hostname.endsWith('shuleplus.rw') ? 'https://academic.shuleplus.rw' : window.location.origin);
+      const publicRoomUrl = `${publicBase}/exam-room/${detail.id}/${room.id}?code=${encodeURIComponent(listCode(detail))}`;
       let qrDataUrl: string | null = null;
       try { qrDataUrl = await QRCode.toDataURL(publicRoomUrl, { margin: 1, width: 160, color: { dark: '#000435', light: '#FFFFFF' } }); } catch {}
 
@@ -1344,7 +1352,18 @@ export default function ExaminationListsPage() {
                 </Stack>
               </Stack>
 
+              <Tabs
+                value={detailTab}
+                onChange={(_, v) => setDetailTab(v as 'rooms' | 'attendance')}
+                sx={{ minHeight: 40, '& .MuiTab-root': { textTransform: 'none', fontWeight: 700, minHeight: 40, color: '#64748b' }, '& .Mui-selected': { color: NAVY }, '& .MuiTabs-indicator': { bgcolor: NAVY } }}
+              >
+                <Tab value="rooms" label="Room Allocations" />
+                <Tab value="attendance" label="Attendance" />
+              </Tabs>
+
               {detail.status === 'PUBLISHED' ? <Alert severity="success" sx={{ py: 0.25, borderRadius: 2 }}>Published and protected: student moves and deletion are disabled. Unpublish to make changes.</Alert> : null}
+
+              {detailTab === 'rooms' ? (<>
 
               <Box
                 sx={{
@@ -1374,9 +1393,12 @@ export default function ExaminationListsPage() {
                 <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon />} onClick={() => void downloadRoomsPdf(rooms, true)} sx={{ textTransform: 'none', borderRadius: 2, flex: { xs: '1 1 calc(50% - 8px)', sm: '0 0 auto' } }}>Download PDF</Button>
                 <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon />} onClick={() => exportRoomsExcel(rooms, true)} sx={{ textTransform: 'none', borderRadius: 2, flex: { xs: '1 1 calc(50% - 8px)', sm: '0 0 auto' } }}>Export Excel</Button>
               </Stack>
+              </>) : null}
             </Stack>
           </Box>
-          {detailLoading ? <Box sx={{ py: 4, display: 'grid', placeItems: 'center' }}><CircularProgress size={22} /></Box> : (
+          {detailTab === 'attendance' ? (
+            <ExaminationAttendanceTab examinationListId={detail.id} />
+          ) : detailLoading ? <Box sx={{ py: 4, display: 'grid', placeItems: 'center' }}><CircularProgress size={22} /></Box> : (
             <>
               {(() => {
                 const allocated = rooms.reduce((n, r) => n + (r.allocations?.length || 0), 0);
@@ -1453,7 +1475,7 @@ export default function ExaminationListsPage() {
                           <TableCell>
                             <Stack direction="row" spacing={0.5} alignItems="center">
                               <Button size="small" variant="text" onClick={() => setExpandedRooms((p) => ({ ...p, [room.id]: !p[room.id] }))} sx={{ textTransform: 'none', minWidth: 0, px: 0.75 }}>{expanded ? 'Hide' : 'Details'}</Button>
-                              <IconButton size="small" title="View students" onClick={() => { setViewRoom(room); setRoomEditMode(false); setAddStudentIds([]); setAddStudentClassFilter(''); }}><VisibilityOutlinedIcon fontSize="small" /></IconButton>
+                              <IconButton size="small" title="View students" onClick={() => { setViewRoom(room); setRoomEditMode(false); setRoomAttendanceMode(false); setRoomSheetMode(false); setAddStudentIds([]); setAddStudentClassFilter(''); }}><VisibilityOutlinedIcon fontSize="small" /></IconButton>
                               <IconButton size="small" title="Print" onClick={() => printRooms([room], false)}><PrintOutlinedIcon fontSize="small" /></IconButton>
                               <IconButton size="small" title="Download PDF" onClick={() => void downloadRoomsPdf([room], false)}><DownloadOutlinedIcon fontSize="small" /></IconButton>
                             </Stack>
@@ -1695,7 +1717,18 @@ export default function ExaminationListsPage() {
                             <FormControlLabel control={<Radio checked={mixMode === 'AUTO'} onChange={() => setMixMode('AUTO')} />} label="Automatic best distribution" />
                             <FormControlLabel control={<Radio checked={mixMode === 'CUSTOM'} onChange={() => setMixMode('CUSTOM')} />} label="Custom mixing quantity per class block" />
                             {mixMode === 'CUSTOM' ? (
-                              <TextField size="small" type="number" label="Students per class block" value={mixQuantity} onChange={(e) => setMixQuantity(Math.max(1, Number(e.target.value) || 1))} sx={{ width: 220 }} />
+                              <Box>
+                                <TextField
+                                  size="small"
+                                  type="number"
+                                  label="Students per class block"
+                                  value={mixQuantity}
+                                  onChange={(e) => setMixQuantity(Math.max(1, Number(e.target.value) || 1))}
+                                  inputProps={{ min: 1, max: 500 }}
+                                  helperText="Hard cap: no room may hold more than this many students from one class. Overflow is spilled to other rooms."
+                                  sx={{ width: 380 }}
+                                />
+                              </Box>
                             ) : null}
                           </Stack>
                         </Box>
@@ -1725,6 +1758,9 @@ export default function ExaminationListsPage() {
                       </Typography>
                       <Typography sx={{ fontSize: '0.82rem', color: '#334155', mt: 0.25 }}>
                         Max same class per room: <b>{maxSameClassPerRoom}</b> · Classes/streams per room: <b>{maxClassesPerRoom === '' ? 'No limit' : maxClassesPerRoom}</b>
+                      </Typography>
+                      <Typography sx={{ fontSize: '0.82rem', color: '#334155', mt: 0.25 }}>
+                        Students per class block (hard cap per room): <b>{distribution === 'MIX_CLASSES' ? Math.min(maxSameClassPerRoom, mixMode === 'CUSTOM' ? mixQuantity : maxSameClassPerRoom) : maxSameClassPerRoom}</b>
                       </Typography>
                     </Box>
                     <Box sx={{ p: 1.5, bgcolor: '#fff', border: '1px solid #e2e8f0', borderRadius: 2, gridColumn: { md: '1 / -1' } }}>
@@ -1773,7 +1809,7 @@ export default function ExaminationListsPage() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={Boolean(viewRoom)} onClose={() => { setViewRoom(null); setRoomEditMode(false); setAddStudentIds([]); setAddStudentClassFilter(''); }} fullWidth maxWidth="lg" PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
+      <Dialog open={Boolean(viewRoom)} onClose={() => { setViewRoom(null); setRoomEditMode(false); setRoomAttendanceMode(false); setRoomSheetMode(false); setAddStudentIds([]); setAddStudentClassFilter(''); }} fullWidth maxWidth={roomAttendanceMode || roomSheetMode ? 'xl' : 'lg'} PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
         <Box sx={{ px: { xs: 2, sm: 3 }, pt: { xs: 2, sm: 2.5 }, pb: 0, borderBottom: '1px solid #e2e8f0', bgcolor: '#fff' }}>
           <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" spacing={1.5} alignItems={{ xs: 'flex-start', md: 'center' }}>
             <Box>
@@ -1788,20 +1824,28 @@ export default function ExaminationListsPage() {
             </Stack>
           </Stack>
           <Tabs
-            value={roomEditMode ? 'edit' : 'detail'}
+            value={roomAttendanceMode ? 'attendance' : roomSheetMode ? 'sheet' : roomEditMode ? 'edit' : 'detail'}
             onChange={async (_, v) => {
               const next = v === 'edit';
               setRoomEditMode(next);
+              setRoomAttendanceMode(v === 'attendance');
+              setRoomSheetMode(v === 'sheet');
               if (next && detail) await loadAvailableStudentsForRoom(detail.id);
             }}
             sx={{ mt: 1.5, minHeight: 40, '& .MuiTab-root': { textTransform: 'none', fontWeight: 700, minHeight: 40 } }}
           >
             <Tab value="detail" label="Room Detail" />
+            <Tab value="attendance" label="Attendance" />
+            <Tab value="sheet" label="Attendance Sheet" />
             <Tab value="edit" label="Edit Room" disabled={detail?.status === 'PUBLISHED'} />
           </Tabs>
         </Box>
         <DialogContent sx={{ px: { xs: 1.5, sm: 3 }, py: { xs: 1.5, sm: 2.5 }, bgcolor: '#f8fafc' }}>
-          {viewRoom && detail ? (() => {
+          {roomSheetMode && viewRoom && detail ? (
+            <ExaminationRoomAttendanceSheetTab examinationListId={detail.id} roomId={viewRoom.id} />
+          ) : roomAttendanceMode && viewRoom && detail ? (
+            <ExaminationAttendanceTab examinationListId={detail.id} initialRoomId={viewRoom.id} />
+          ) : viewRoom && detail ? (() => {
             const classMap = buildCanonicalClassMap(detail);
             const allocs = viewRoom.allocations || [];
             const classOf = (a: any) => canonicalClassName(a, classMap);
@@ -2048,8 +2092,8 @@ export default function ExaminationListsPage() {
           })() : null}
         </DialogContent>
         <DialogActions sx={{ px: 3, py: 2, borderTop: '1px solid #e2e8f0', bgcolor: '#fff', gap: 1 }}>
-          <Button onClick={() => { setViewRoom(null); setRoomEditMode(false); setAddStudentIds([]); setAddStudentClassFilter(''); }} sx={{ textTransform: 'none', color: '#475569', mr: 'auto' }}>Close</Button>
-          {viewRoom ? (
+          <Button onClick={() => { setViewRoom(null); setRoomEditMode(false); setRoomAttendanceMode(false); setRoomSheetMode(false); setAddStudentIds([]); setAddStudentClassFilter(''); }} sx={{ textTransform: 'none', color: '#475569', mr: 'auto' }}>Close</Button>
+          {viewRoom && !roomAttendanceMode && !roomSheetMode ? (
             <>
               <Button variant="outlined" startIcon={<PrintOutlinedIcon />} onClick={() => printRooms([viewRoom], false)} sx={{ textTransform: 'none', borderRadius: 2 }}>Print</Button>
               <Button variant="contained" startIcon={<DownloadOutlinedIcon />} onClick={() => void downloadRoomsPdf([viewRoom], false)} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, '&:hover': { bgcolor: '#001f5c' } }}>Download PDF</Button>
@@ -2361,6 +2405,8 @@ export default function ExaminationListsPage() {
                   ['Largest class', collisionReport.largestClass ? `${collisionReport.largestClass.name} (${collisionReport.largestClass.count})` : '-'],
                   ['Min. exceptions', collisionReport.minimumExceptionStudents],
                   ['Same-class limit', collisionReport.maxSameClassPerRoom ?? maxSameClassPerRoom],
+                  ['Students per block', collisionReport.studentsPerBlock ?? (distribution === 'MIX_CLASSES' ? (mixMode === 'CUSTOM' ? mixQuantity : 'Automatic') : '—')],
+                  ['Per-class cap/room', collisionReport.perClassRoomCap ?? collisionReport.maxSameClassPerRoom ?? maxSameClassPerRoom],
                   ['Classes/room limit', collisionReport.maxClassesPerRoom ?? (maxClassesPerRoom === '' ? 'No limit' : maxClassesPerRoom)],
                 ].map(([label, value]) => (
                   <Paper key={String(label)} elevation={0} sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}>

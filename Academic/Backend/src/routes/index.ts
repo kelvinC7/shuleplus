@@ -138,6 +138,9 @@ router.get('/service/parent-course-performance', requireServiceAuth, requireServ
 router.put('/service/course-default-marks', requireServiceAuth, requireServiceTenant, (req, res, next) =>
   gradingEngineController.upsertCourseDefaultMarksService(req, res, next)
 );
+router.put('/service/subject-category', requireServiceAuth, requireServiceTenant, (req, res, next) =>
+  gradingEngineController.upsertSubjectCategoryService(req, res, next)
+);
 router.get('/service/report-card/publications', requireServiceAuth, requireServiceTenant, (req, res, next) =>
   serviceController.listReportPublications(req, res, next)
 );

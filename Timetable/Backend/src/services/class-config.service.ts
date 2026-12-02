@@ -38,6 +38,7 @@ export interface ClassCourseRow {
   status: 'ready' | 'warning' | 'missing';
   schedulingOverrides: Record<string, unknown>;
   isCore: boolean;
+  category?: string | null;
   defaults: {
     periodsPerWeek: number;
     structure: string;
@@ -273,6 +274,7 @@ export class ClassConfigService {
         status,
         schedulingOverrides: overrides,
         isCore: cfg?.isCore ?? true,
+        category: cfg?.category ?? null,
         defaults: {
           periodsPerWeek: cfg?.periodsPerWeek ?? a.periodsPerWeek,
           structure: structureLabel(rules, {}),
@@ -508,6 +510,11 @@ export class ClassConfigService {
       courseConfigs.map((c) => [c.subjectName, c.courseCode ?? courseCode(c.subjectName)]),
     );
     const coreBySubject = new Map(courseConfigs.map((c) => [c.subjectName, c.isCore !== false]));
+    const categoryBySubject = new Map(
+      courseConfigs
+        .filter((c) => typeof c.category === 'string' && c.category.trim())
+        .map((c) => [c.subjectName, String(c.category).trim()]),
+    );
     const marksBySubject = new Map(
       courseConfigs
         .filter((c) => c.defaultCourseMarks != null)
@@ -539,6 +546,7 @@ export class ClassConfigService {
           teacherName: a.teacherName,
           room: a.room ?? null,
           isCore: coreBySubject.get(a.subjectName) ?? true,
+          category: categoryBySubject.get(a.subjectName) ?? null,
         })),
       };
     });

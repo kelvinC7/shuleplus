@@ -65,6 +65,13 @@ export default function PublicExamRoomPage() {
   const [data, setData] = useState<PublicRoomData | null>(null);
 
   useEffect(() => {
+    const host = window.location.hostname;
+    if (host.endsWith('shuleplus.rw') && host !== 'academic.shuleplus.rw') {
+      window.location.replace(`https://academic.shuleplus.rw${window.location.pathname}${window.location.search}${window.location.hash}`);
+    }
+  }, []);
+
+  useEffect(() => {
     let alive = true;
     async function load() {
       if (!listId || !roomId) { setError('Invalid examination room link.'); setLoading(false); return; }
@@ -126,11 +133,13 @@ export default function PublicExamRoomPage() {
               <Alert severity="error" sx={{ borderRadius: 2 }}>{error}</Alert>
             ) : data ? (
               <Stack spacing={2.5}>
-                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 1.25 }}>
+                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 1.25 }}>
                   {[
                     ['Examination Room', `${data.room.roomName}${data.room.roomNumber ? ` (${data.room.roomNumber})` : ''}`],
+                    ['Total Students', `${allocations.length}`],
+                    ['Room Capacity', `${data.room.capacity}`],
+                    ['Assigned Classes', `${classes.length}`],
                     ['List Code', data.list.listCode || search.get('code') || '—'],
-                    ['Examination Code', data.list.examinationCode || '—'],
                     ['Period', `${fmtDate(data.list.startDate)} - ${fmtDate(data.list.endDate)}`],
                   ].map(([label, value]) => (
                     <Paper key={String(label)} elevation={0} sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#f8fafc' }}>

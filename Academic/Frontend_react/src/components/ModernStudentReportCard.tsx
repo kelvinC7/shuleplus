@@ -361,6 +361,29 @@ export default function ModernStudentReportCard({ report, documentRef }: Props) 
     return list;
   }, [report.subjects]);
 
+  const subjectGroups = useMemo(() => {
+    const groups = new Map<string, { category: string; subjects: ReportSubject[] }>();
+    const uncategorized: ReportSubject[] = [];
+    for (const subject of sortedSubjects) {
+      const category = (subject.category ?? '').trim();
+      if (!category) {
+        uncategorized.push(subject);
+        continue;
+      }
+      const key = category.toUpperCase();
+      if (!groups.has(key)) groups.set(key, { category, subjects: [] });
+      groups.get(key)!.subjects.push(subject);
+    }
+    const out = [...groups.values()];
+    if (uncategorized.length) out.push({ category: '', subjects: uncategorized });
+    return out;
+  }, [sortedSubjects]);
+
+  const componentColumnCount = componentColumns.length;
+  const reportColumnCount = isSingleTermReport
+    ? 5 + componentColumnCount
+    : 3 + termColumns.length * 2;
+
   const positionDisplay =
     report.position && report.classSize ? `${report.position}/${report.classSize}` : NOT_RECORDED;
 
@@ -476,6 +499,48 @@ export default function ModernStudentReportCard({ report, documentRef }: Props) 
         {termColumns.map((termLabel) => renderTermPairCells(s, termLabel))}
         <td style={{ textAlign: 'center', fontWeight: 800, color: total.marks !== NOT_RECORDED ? NAVY : '#94a3b8' }}>{total.marks}</td>
         <td style={{ textAlign: 'center', fontWeight: 800, color: total.grade !== NOT_RECORDED ? NAVY : '#94a3b8' }}>{total.grade}</td>
+      </tr>
+    );
+  }
+
+  function renderCategorySubtotal(group: { category: string; subjects: ReportSubject[] }) {
+    const totals = group.subjects
+      .map((subject) => getSubjectTotalAmounts(subject, termColumns, useTermResults))
+      .filter((total): total is { score: number; max: number; grade: string } => total != null);
+    const earned = Math.round(totals.reduce((sum, total) => sum + total.score, 0) * 100) / 100;
+    const possible = Math.round(totals.reduce((sum, total) => sum + total.max, 0) * 100) / 100;
+    const percentage = possible > 0 ? Math.round((earned / possible) * 10000) / 100 : 0;
+    const grade = possible > 0 ? gradeFromLegend(percentage, gradingLegend) ?? NOT_RECORDED : NOT_RECORDED;
+    const totalDisplay = possible > 0
+      ? `${formatMarkRatio(earned, possible)} · ${percentage.toFixed(2)}%`
+      : NOT_RECORDED;
+    if (isSingleTermReport) {
+      return (
+        <tr className="subtotal-row" key={`subtotal-${group.category}`}>
+          <td style={{ textAlign: 'left' }}>Subtotal — {group.category}</td>
+          <td style={{ textAlign: 'center' }}>—</td>
+          <td style={{ textAlign: 'center' }}>—</td>
+          {componentColumns.map((col) => (
+            <td key={`subtotal-${group.category}-${col.name}`} style={{ textAlign: 'center', color: '#94a3b8' }}>
+              —
+            </td>
+          ))}
+          <td style={{ textAlign: 'center' }}>{totalDisplay}</td>
+          <td style={{ textAlign: 'center' }}>{grade}</td>
+        </tr>
+      );
+    }
+    return (
+      <tr className="subtotal-row" key={`subtotal-${group.category}`}>
+        <td style={{ textAlign: 'left' }}>Subtotal — {group.category}</td>
+        {termColumns.map((term) => (
+          <Fragment key={`subtotal-${group.category}-${term}`}>
+            <td style={{ textAlign: 'center', color: '#94a3b8' }}>—</td>
+            <td style={{ textAlign: 'center', color: '#94a3b8' }}>—</td>
+          </Fragment>
+        ))}
+        <td style={{ textAlign: 'center' }}>{totalDisplay}</td>
+        <td style={{ textAlign: 'center' }}>{grade}</td>
       </tr>
     );
   }
@@ -641,6 +706,15 @@ export default function ModernStudentReportCard({ report, documentRef }: Props) 
                 borderBottom: '1px solid #cbd5e1',
                 py: 0.55,
               },
+              '& .subtotal-row td': {
+                bgcolor: '#f8fafc',
+                color: '#334155',
+                fontWeight: 800,
+                fontSize: '0.6875rem',
+                borderTop: '1px dashed #cbd5e1',
+                borderBottom: '1px solid #e2e8f0',
+                py: 0.45,
+              },
             }}
           >
             <thead>
@@ -705,7 +779,19 @@ export default function ModernStudentReportCard({ report, documentRef }: Props) 
               )}
             </thead>
             <tbody>
-              {sortedSubjects.map((s) => renderSubjectRow(s))}
+              {subjectGroups.map((group) => (
+                <Fragment key={group.category || '__uncategorized'}>
+                  {group.category ? (
+                    <tr className="section-row">
+                      <td colSpan={reportColumnCount} style={{ textAlign: 'left' }}>
+                        {group.category}
+                      </td>
+                    </tr>
+                  ) : null}
+                  {group.subjects.map((s) => renderSubjectRow(s))}
+                  {group.category ? renderCategorySubtotal(group) : null}
+                </Fragment>
+              ))}
             </tbody>
             <tfoot>
               <tr>

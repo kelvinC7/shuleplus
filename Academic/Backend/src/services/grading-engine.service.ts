@@ -3,7 +3,7 @@ import { AppError } from '../middleware/error.middleware';
 import { smListClasses, smListStudents, smListSubjects } from '../clients/student-management.client';
 import { ensureAcademicStudent, resolveAcademicClass, resolveAcademicSubject } from './sm-resolve.service';
 import { enrichReportPayload } from './report-card.service';
-import { fetchTimetableClassCatalog, fetchTimetableCourseCoreFlags } from '../clients/timetable.client';
+import { fetchTimetableClassCatalog, fetchTimetableCourseCatalog, fetchTimetableCourseCoreFlags } from '../clients/timetable.client';
 import {
   findCourseDefaultMarksForSubjects,
   listCourseDefaultMarksRows,
@@ -155,10 +155,26 @@ function resolveIsCoreFromMap(subjectName: string, coreMap: Map<string, boolean>
   return undefined;
 }
 
+function resolveCategoryFromMap(subjectName: string, categoryMap: Map<string, string>): string | null {
+  const key = normSubjectKey(subjectName);
+  if (!key) return null;
+  const direct = categoryMap.get(key);
+  if (direct) return direct;
+  for (const [k, category] of categoryMap.entries()) {
+    if (!category) continue;
+    if (k === key) return category;
+    const shorter = k.length < key.length ? k : key;
+    const longer = k.length < key.length ? key : k;
+    if (shorter.length >= 4 && longer.includes(shorter)) return category;
+  }
+  return null;
+}
+
 type ReportSubjectRow = {
   subject: string;
   subjectId: string;
   isCore?: boolean;
+  category?: string | null;
   categoryScores: Record<string, unknown>;
   totalScore: number;
   totalMax?: number;
@@ -654,6 +670,7 @@ export class GradingEngineService {
 
     const avgRounded = Math.round(avgPercentage * 100) / 100;
     const overallGrade = this.matchGradeScale(avgRounded, gradingScale);
+    const categoryMap = await this.loadSubjectCategoryMap(organizationId, cls, academicYear, activeTerm);
 
     const allClassStudentResults = await prisma.studentResult.findMany({
       where: {
@@ -684,6 +701,7 @@ export class GradingEngineService {
       return {
         subject: r.subject.name,
         subjectId: r.subject.id,
+        category: resolveCategoryFromMap(r.subject.name, categoryMap),
         categoryScores: r.categoryScores,
         totalScore: Number(r.totalScore),
         percentage: pct,
@@ -757,15 +775,66 @@ export class GradingEngineService {
     return map;
   }
 
-  private applyCoreFlagsAndSort(subjects: ReportSubjectRow[], coreMap: Map<string, boolean>): ReportSubjectRow[] {
+  private applyCoreFlagsAndSort(
+    subjects: ReportSubjectRow[],
+    coreMap: Map<string, boolean>,
+    categoryMap: Map<string, string> = new Map()
+  ): ReportSubjectRow[] {
     const withFlags = subjects.map((s) => {
       const resolved = resolveIsCoreFromMap(s.subject, coreMap);
       return {
         ...s,
         isCore: resolved ?? s.isCore ?? true,
+        category: s.category ?? resolveCategoryFromMap(s.subject, categoryMap),
       };
     });
     return sortSubjectsCoreFirst(withFlags);
+  }
+
+  private async loadSubjectCategoryMap(
+    organizationId: string,
+    cls?: { id: string; name: string; stream: string | null },
+    academicYear?: string,
+    term?: string
+  ): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    try {
+      const rows = await prisma.subject.findMany({
+        where: { organizationId, category: { not: null } },
+        select: { name: true, category: true },
+      });
+      for (const row of rows) {
+        const category = String(row.category ?? '').trim();
+        if (category) map.set(normSubjectKey(row.name), category);
+      }
+    } catch (err) {
+      console.warn('[report-card] subject categories:', err instanceof Error ? err.message : err);
+    }
+    try {
+      const catalog = await fetchTimetableCourseCatalog(organizationId);
+      for (const course of catalog) {
+        const category = String(course.category ?? '').trim();
+        if (category) map.set(normSubjectKey(course.subjectName), category);
+      }
+    } catch {
+      // Timetable metadata is optional; Academic subject categories still apply.
+    }
+    if (cls) {
+      try {
+        const classCatalog = await fetchTimetableClassCatalog(organizationId, {
+          academicYear,
+          term,
+        });
+        const row = findTimetableCatalogRow(classCatalog, cls);
+        for (const course of row?.courses ?? []) {
+          const category = String(course.category ?? '').trim();
+          if (category) map.set(normSubjectKey(course.subjectName), category);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return map;
   }
 
   private async buildCombinedTermReport(
@@ -814,6 +883,7 @@ export class GradingEngineService {
     }
 
     const coreMap = await this.loadSubjectCoreMap(organizationId, cls, academicYear, terms[terms.length - 1]);
+    const categoryMap = await this.loadSubjectCategoryMap(organizationId, cls, academicYear, terms[terms.length - 1]);
     const subjectIndex = new Map<string, ReportSubjectRow>();
 
     for (const { term: termLabel, report: tr } of termReports) {
@@ -861,7 +931,7 @@ export class GradingEngineService {
     }
 
     const lastReport = termReports[termReports.length - 1].report;
-    const subjects = this.applyCoreFlagsAndSort([...subjectIndex.values()], coreMap);
+    const subjects = this.applyCoreFlagsAndSort([...subjectIndex.values()], coreMap, categoryMap);
 
     const termComponentOrders = termReports.map(({ term: termLabel, report: tr }) => {
       const order =
@@ -1064,6 +1134,7 @@ export class GradingEngineService {
     await this.mergeTimetableCoursesIntoSubjects(organizationId, cls, academicYear, term, merged);
 
     const coreMap = await this.loadSubjectCoreMap(organizationId, cls, academicYear, term);
+    const categoryMap = await this.loadSubjectCategoryMap(organizationId, cls, academicYear, term);
     const assessedSubjectIds = new Set(assessments.map((assessment) => assessment.subjectId));
 
     const subjects = this.applyCoreFlagsAndSort(
@@ -1114,7 +1185,8 @@ export class GradingEngineService {
         classSize: marksEntered && courseComplete ? rankInfo?.classSize ?? null : null,
       };
       }),
-      coreMap
+      coreMap,
+      categoryMap
     );
 
     const useDisplayedMarks = midTermOnly || beginningOnly;
@@ -1900,6 +1972,26 @@ export class GradingEngineService {
       defaultCourseMarks: data.defaultCourseMarks,
       updatedBy: data.updatedBy,
     });
+  }
+
+  async upsertSubjectCategoryByName(
+    organizationId: string,
+    data: { subjectName: string; category: string | null }
+  ) {
+    const name = String(data.subjectName || '').trim();
+    if (!name) throw new AppError(400, 'subjectName is required');
+    const category = data.category == null ? null : String(data.category).trim() || null;
+    let subject = await prisma.subject.findFirst({
+      where: {
+        organizationId,
+        name: { equals: name, mode: 'insensitive' },
+      },
+    });
+    if (!subject) {
+      subject = await prisma.subject.create({ data: { organizationId, name } });
+    }
+    if ((subject.category ?? null) === category) return subject;
+    return prisma.subject.update({ where: { id: subject.id }, data: { category } });
   }
 
   async upsertCourseDefaultMarks(

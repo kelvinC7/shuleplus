@@ -1,6 +1,34 @@
 import { env } from '../config/env';
 
-/** Push optional per-class course default marks into Academic (report normalization). */
+/** Push a course's report-card category into Academic subjects. */
+export async function syncSubjectCategoryToAcademic(
+  organizationId: string,
+  input: { subjectName: string; category: string | null }
+) {
+  const subjectName = String(input.subjectName || '').trim();
+  if (!subjectName) return;
+
+  const base = String(env.ACADEMIC_API_URL || '').replace(/\/$/, '');
+  if (!base) return;
+
+  const prefix = base.includes('/api') ? base : `${base}/api`;
+  const url = `${prefix}/service/subject-category?organizationId=${encodeURIComponent(organizationId)}`;
+  try {
+    await fetch(url, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-service-key': env.SERVICE_API_KEY,
+        'x-source-service': 'timetable',
+        'x-organization-id': organizationId,
+      },
+      body: JSON.stringify({ subjectName, category: input.category }),
+    });
+  } catch (e) {
+    console.warn('[timetable] Academic subject category sync failed:', e instanceof Error ? e.message : e);
+  }
+}
+
 export async function syncCourseDefaultMarksToAcademic(
   organizationId: string,
   input: {

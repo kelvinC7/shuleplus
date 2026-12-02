@@ -196,6 +196,8 @@ export interface CourseConfig {
   isCore?: boolean;
   /** Report card total marks for this course (Academic DEFAULT column). */
   defaultCourseMarks?: number | null;
+  /** Optional report-card grouping category (e.g. NUMBERS, ENGLISH). */
+  category?: string | null;
 }
 
 export interface SchoolSchedule {

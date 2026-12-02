@@ -24,9 +24,13 @@ export function resolveReportVerifyUrl(report: {
   const ref = report.meta?.reportNumber?.trim();
   if (!ref) return raw;
 
-  const envBase = import.meta.env.VITE_PARENT_PORTAL_URL?.replace(/\/$/, '').replace(/\/login$/, '');
+  const envBase = (
+    import.meta.env.VITE_ACADEMIC_PUBLIC_URL ||
+    import.meta.env.VITE_PUBLIC_APP_URL ||
+    ''
+  ).replace(/\/$/, '').replace(/\/login$/, '');
   const base =
-    envBase && !LOCAL_VERIFY.test(envBase) ? envBase : 'https://parents.shuleplus.rw';
+    envBase && !LOCAL_VERIFY.test(envBase) ? envBase : 'https://academic.shuleplus.rw';
   const q = new URLSearchParams({ ref });
   const org = report.school?.organizationCode?.trim();
   if (org) q.set('org', org);

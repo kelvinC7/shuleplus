@@ -3,6 +3,7 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
@@ -24,6 +25,10 @@ import IconButton from '@mui/material/IconButton';
 import ArrowBackOutlinedIcon from '@mui/icons-material/ArrowBackOutlined';
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
+import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
+import PrintOutlinedIcon from '@mui/icons-material/PrintOutlined';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
 import CancelOutlinedIcon from '@mui/icons-material/CancelOutlined';
 import AccessTimeOutlinedIcon from '@mui/icons-material/AccessTimeOutlined';
@@ -40,6 +45,7 @@ import {
   type ExaminationList,
 } from '@/services/api';
 import { toast } from '@/lib/toast';
+import { enqueueAttendance } from '@/lib/exam-attendance-offline';
 
 const NAVY = '#000435';
 
@@ -78,6 +84,24 @@ function slotKey(slot: any) {
   return `${toDateKey(slot.examDate)}|${slot.sessionCode || slot.session}`;
 }
 
+function slotLabel(slot: any) {
+  const raw = Array.isArray(slot?.courses) && slot.courses.length
+    ? slot.courses.map((c: any) => (typeof c === 'string' ? c : c?.courseName))
+    : (Array.isArray(slot?.courseNames) ? slot.courseNames : (slot?.courseName ? [slot.courseName] : []));
+  const names = [...new Set((raw || []).map((n: any) => String(n || '').trim()).filter(Boolean))];
+  return names.join(' & ');
+}
+
+function sessionAbbrev(name?: string | null) {
+  const n = String(name || '').trim();
+  const m = /^(morning|afternoon|evening)\s*session\s*(\d+)$/i.exec(n);
+  if (m) return `${m[1][0].toUpperCase()}${m[2]}`;
+  if (/^morning/i.test(n)) return 'M';
+  if (/^afternoon/i.test(n)) return 'A';
+  if (/^evening/i.test(n)) return 'E';
+  return n.slice(0, 4) || 'S';
+}
+
 export default function ManualExaminationAttendanceDialog({ open, onClose, onSaved }: {
   open: boolean;
   onClose: () => void;
@@ -103,6 +127,7 @@ export default function ManualExaminationAttendanceDialog({ open, onClose, onSav
 
   const [session, setSession] = useState<Awaited<ReturnType<typeof getExaminationAttendanceSession>> | null>(null);
   const [students, setStudents] = useState<StudentRow[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loadingSession, setLoadingSession] = useState(false);
   const [search, setSearch] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -252,7 +277,7 @@ export default function ManualExaminationAttendanceDialog({ open, onClose, onSav
     }
     return [...map.entries()].map(([key, slot]) => ({
       key,
-      label: `${slot.sessionName || (slot.session === 'MORNING' ? 'Morning' : 'Afternoon')} (${slot.startTime}-${slot.endTime})${slot.courseName ? ` · ${slot.courseName}` : ''}`,
+      label: `${slot.sessionName || (slot.session === 'MORNING' ? 'Morning' : 'Afternoon')} (${slot.startTime}-${slot.endTime})${slotLabel(slot) ? ` · ${slotLabel(slot)}` : ''}`,
       session: slot.session,
       sessionCode: slot.sessionCode || slot.session,
     }));
@@ -286,6 +311,7 @@ export default function ManualExaminationAttendanceDialog({ open, onClose, onSav
         status: s.status || 'PRESENT',
       })));
       setSearch('');
+      setSelectedIds([]);
       setStep('attendance');
     } catch (e: any) {
       setError(e?.response?.data?.message || e?.message || 'Failed to load attendance');
@@ -298,22 +324,42 @@ export default function ManualExaminationAttendanceDialog({ open, onClose, onSav
     setStudents((prev) => prev.map((s) => s.studentId === studentId ? { ...s, status } : s));
   }
 
+  function toggleSelected(studentId: string) {
+    setSelectedIds((prev) => prev.includes(studentId) ? prev.filter((id) => id !== studentId) : [...prev, studentId]);
+  }
+
+  function applyStatusTo(ids: string[], status: 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED') {
+    if (!ids.length) return;
+    const set = new Set(ids);
+    setStudents((prev) => prev.map((s) => (set.has(s.studentId) ? { ...s, status } : s)));
+  }
+
   async function confirmSave() {
     if (!session) return;
     if (!reason.trim()) return;
     setSaving(true);
     setError('');
+    const payload = {
+      examinationListId: session.examinationListId,
+      roomId: session.roomId,
+      examDate: session.examDate,
+      session: session.session,
+      sessionCode: session.sessionCode,
+      manualAttendance: true,
+      reason: reason.trim(),
+      records: students.map((s) => ({ studentId: s.studentId, status: s.status || 'PRESENT', notes: s.notes || '' })),
+      recordedAt: new Date().toISOString(),
+    };
     try {
-      const saved = await markExaminationAttendance({
-        examinationListId: session.examinationListId,
-        roomId: session.roomId,
-        examDate: session.examDate,
-        session: session.session,
-        sessionCode: session.sessionCode,
-        manualAttendance: true,
-        reason: reason.trim(),
-        records: students.map((s) => ({ studentId: s.studentId, status: s.status || 'PRESENT', notes: s.notes || '' })),
-      });
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        enqueueAttendance(payload as any);
+        toast.success('You are offline. Attendance was saved on this device and will sync automatically.');
+        setConfirmOpen(false);
+        setReason('');
+        onSaved?.();
+        return;
+      }
+      const saved = await markExaminationAttendance(payload as any);
       setSession(saved);
       setStudents((saved.students || []).map((s) => ({ ...s, previousStatus: s.status, status: s.status || 'PRESENT' })));
       toast.success('Manual attendance saved. Change recorded in the audit trail.');
@@ -321,6 +367,15 @@ export default function ManualExaminationAttendanceDialog({ open, onClose, onSav
       setReason('');
       onSaved?.();
     } catch (e: any) {
+      const isNetwork = !e?.response || e?.code === 'ERR_NETWORK' || e?.message === 'Network Error';
+      if (isNetwork) {
+        enqueueAttendance(payload as any);
+        toast.success('Connection lost. Attendance was saved on this device and will sync automatically.');
+        setConfirmOpen(false);
+        setReason('');
+        onSaved?.();
+        return;
+      }
       const msg = e?.response?.data?.message || e?.message || 'Failed to save manual attendance';
       setError(msg);
       toast.error(msg);
@@ -335,9 +390,127 @@ export default function ManualExaminationAttendanceDialog({ open, onClose, onSav
     return students.filter((s) => `${s.studentName} ${s.studentCode || ''} ${s.className || ''}`.toLowerCase().includes(q));
   }, [students, search]);
 
+  // Students to print on the signable sheet: everyone allocated to the selected
+  // room (so the sheet covers every exam date/session), falling back to the
+  // students expected for the current session.
+  const sheetStudents = useMemo(() => {
+    const room = roomId ? detail?.rooms?.find((r) => r.id === roomId) : null;
+    const allocations = room?.allocations || [];
+    if (!allocations.length) return students;
+    const map = new Map<string, any>();
+    for (const a of allocations) {
+      if (!map.has(a.studentId)) {
+        map.set(a.studentId, { studentId: a.studentId, studentName: a.studentName, studentCode: a.studentCode || null, className: a.className || null });
+      }
+    }
+    return [...map.values()].sort((a, b) => String(a.className || '').localeCompare(String(b.className || '')) || String(a.studentName || '').localeCompare(String(b.studentName || '')));
+  }, [detail, roomId, students]);
+
   function close() {
     if (saving) return;
     onClose();
+  }
+
+  function signableColumns() {
+    const map = new Map<string, any>();
+    for (const slot of slots) {
+      const key = slotKey(slot);
+      if (!map.has(key)) map.set(key, slot);
+    }
+    return [...map.values()].sort((a: any, b: any) =>
+      toDateKey(a.examDate).localeCompare(toDateKey(b.examDate)) ||
+      String(a.startTime || '').localeCompare(String(b.startTime || '')),
+    );
+  }
+
+  function buildSignableSheet() {
+    const cols = signableColumns();
+    const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const margin = 24;
+    doc.setFillColor(0, 4, 53);
+    doc.rect(0, 0, pageWidth, 70, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(15);
+    doc.text('Examination Attendance Sheet', margin, 28);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.text(
+      [session?.examinationName, session?.listCode, (session as any)?.academicYear, (session as any)?.term].filter(Boolean).join('  •  '),
+      margin, 44,
+    );
+    doc.text(
+      [session?.roomName ? `Room: ${session.roomName}` : '', cols.length ? `${cols.length} sessions` : '', sheetStudents.length ? `${sheetStudents.length} students` : ''].filter(Boolean).join('  •  '),
+      margin, 57,
+    );
+    doc.text(new Date().toLocaleDateString(), pageWidth - margin, 57, { align: 'right' });
+
+    const fontSize = Math.max(4.4, Math.min(7.2, 8.2 - cols.length * 0.12));
+    const head = [['#', 'Student', 'Code', 'Class', ...cols.map((c: any) => `${toDateKey(c.examDate)}\n${sessionAbbrev(c.sessionName || (c.session === 'AFTERNOON' ? 'Afternoon' : 'Morning'))}`), 'Remarks']];
+    const body = sheetStudents.map((s: any, i: number) => [
+      i + 1,
+      s.studentName,
+      s.studentCode || '—',
+      s.className || '—',
+      ...cols.map(() => ''),
+      '',
+    ]);
+
+    autoTable(doc, {
+      startY: 82,
+      head,
+      body,
+      theme: 'grid',
+      styles: { fontSize, cellPadding: 2.4, valign: 'middle', overflow: 'linebreak', textColor: [30, 41, 59], minCellHeight: 18 },
+      headStyles: { fillColor: [0, 4, 53], textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', fontSize },
+      columnStyles: { 0: { cellWidth: 16 }, 1: { cellWidth: 92 }, 2: { cellWidth: 48 }, 3: { cellWidth: 54 }, [4 + cols.length]: { cellWidth: 78 } },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: margin, right: margin, bottom: 46 },
+      didDrawCell: (d: any) => {
+        if (d.section !== 'body') return;
+        if (d.column.index < 4 || d.column.index >= 4 + cols.length) return;
+        const size = Math.max(4, Math.min(7.5, d.cell.height - 7, d.cell.width - 7));
+        const x = d.cell.x + (d.cell.width - size) / 2;
+        const y = d.cell.y + (d.cell.height - size) / 2;
+        doc.setDrawColor(71, 85, 105);
+        doc.setLineWidth(0.55);
+        doc.rect(x, y, size, size);
+      },
+      didDrawPage: (d: any) => {
+        const pageHeight = doc.internal.pageSize.getHeight();
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text('Shule+ Academic — Examination Attendance Sheet', margin, pageHeight - 14);
+        doc.text(`Page ${d.pageNumber}`, pageWidth - margin, pageHeight - 14, { align: 'right' });
+      },
+    });
+
+    const pageHeight = doc.internal.pageSize.getHeight();
+    let y = ((doc as any).lastAutoTable?.finalY || 120) + 30;
+    if (y > pageHeight - 60) { doc.addPage(); y = 60; }
+    doc.setTextColor(30, 41, 59);
+    doc.setFontSize(8.5);
+    doc.text('Invigilator Name & Signature: ______________________________', margin, y);
+    doc.text('Examination Officer: ______________________________', pageWidth / 2 + 10, y);
+    doc.text('Date: ________________', pageWidth - margin - 120, y);
+    return doc;
+  }
+
+  function downloadSignableSheet() {
+    if (!sheetStudents.length) return;
+    const doc = buildSignableSheet();
+    const safe = [session?.roomName || 'room', session?.listCode || '', (session as any)?.academicYear || '', (session as any)?.term || ''].filter(Boolean).join('-').replace(/[^a-z0-9_-]+/gi, '_');
+    doc.save(`examination-attendance-sheet-${safe || 'room'}.pdf`);
+  }
+
+  function printSignableSheet() {
+    if (!sheetStudents.length) return;
+    const doc = buildSignableSheet();
+    doc.autoPrint();
+    const url = doc.output('bloburl');
+    const win = window.open(url as any, '_blank');
+    if (!win) doc.save('examination-attendance-sheet.pdf');
   }
 
   return (
@@ -461,15 +634,60 @@ export default function ManualExaminationAttendanceDialog({ open, onClose, onSav
                     onChange={(e) => setSearch(e.target.value)}
                     InputProps={{ startAdornment: <InputAdornment position="start"><SearchOutlinedIcon sx={{ fontSize: 18, color: '#94a3b8' }} /></InputAdornment> }}
                   />
-                  <Button
-                    variant="contained"
-                    startIcon={<SaveOutlinedIcon />}
-                    onClick={() => setConfirmOpen(true)}
-                    disabled={!students.length || saving}
-                    sx={{ textTransform: 'none', fontWeight: 700, bgcolor: NAVY, px: 3, whiteSpace: 'nowrap' }}
-                  >
-                    Save Attendance
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                    <Button
+                      variant="outlined"
+                      startIcon={<PrintOutlinedIcon />}
+                      onClick={printSignableSheet}
+                      disabled={!sheetStudents.length}
+                      sx={{ textTransform: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}
+                    >
+                      Print
+                    </Button>
+                    <Button
+                      variant="outlined"
+                      startIcon={<DownloadOutlinedIcon />}
+                      onClick={downloadSignableSheet}
+                      disabled={!sheetStudents.length}
+                      sx={{ textTransform: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}
+                    >
+                      PDF
+                    </Button>
+                    <Button
+                      variant="contained"
+                      startIcon={<SaveOutlinedIcon />}
+                      onClick={() => setConfirmOpen(true)}
+                      disabled={!students.length || saving}
+                      sx={{ textTransform: 'none', fontWeight: 700, bgcolor: NAVY, px: 3, whiteSpace: 'nowrap' }}
+                    >
+                      Save Attendance
+                    </Button>
+                  </Stack>
+                </Stack>
+                <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap alignItems="center" sx={{ mt: 1 }}>
+                  <Button size="small" variant="outlined" onClick={() => applyStatusTo(visibleStudents.map((s) => s.studentId), 'PRESENT')} disabled={!visibleStudents.length || saving} sx={{ textTransform: 'none', fontWeight: 700, borderColor: '#a7f3d0', color: '#047857', bgcolor: '#ecfdf5' }}>
+                    Mark all Present
                   </Button>
+                  <Button size="small" variant="outlined" onClick={() => applyStatusTo(visibleStudents.map((s) => s.studentId), 'ABSENT')} disabled={!visibleStudents.length || saving} sx={{ textTransform: 'none', fontWeight: 700, borderColor: '#fecaca', color: '#b91c1c', bgcolor: '#fef2f2' }}>
+                    Mark all Absent
+                  </Button>
+                  <Box sx={{ flex: 1 }} />
+                  <Checkbox
+                    size="small"
+                    checked={visibleStudents.length > 0 && visibleStudents.every((s) => selectedIds.includes(s.studentId))}
+                    indeterminate={visibleStudents.some((s) => selectedIds.includes(s.studentId)) && !visibleStudents.every((s) => selectedIds.includes(s.studentId))}
+                    onChange={(e) => setSelectedIds(e.target.checked ? visibleStudents.map((s) => s.studentId) : [])}
+                    inputProps={{ 'aria-label': 'Select all visible students' }}
+                  />
+                  <Typography sx={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569' }}>{selectedIds.length} selected</Typography>
+                  {selectedIds.length ? (
+                    <>
+                      {STATUS_OPTIONS.map((o) => (
+                        <Button key={o.value} size="small" variant="outlined" onClick={() => applyStatusTo(selectedIds, o.value as any)} disabled={saving} sx={{ textTransform: 'none', fontWeight: 700, borderColor: o.border, color: o.color, bgcolor: o.bg }}>{o.label}</Button>
+                      ))}
+                      <Button size="small" variant="text" onClick={() => setSelectedIds([])} disabled={saving} sx={{ textTransform: 'none', color: '#64748b' }}>Clear</Button>
+                    </>
+                  ) : null}
                 </Stack>
               </Box>
               <Box sx={{ flex: 1, overflowY: 'auto', p: { xs: 1.25, sm: 3 } }}>
@@ -483,6 +701,7 @@ export default function ManualExaminationAttendanceDialog({ open, onClose, onSav
                     return (
                       <Paper key={s.studentId} variant="outlined" sx={{ p: { xs: 1.25, sm: 1.5 }, borderRadius: 2, borderColor: changed ? '#fcd34d' : '#e2e8f0' }}>
                         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 1, sm: 2 }} alignItems={{ sm: 'center' }}>
+                          <Checkbox size="small" checked={selectedIds.includes(s.studentId)} onChange={() => toggleSelected(s.studentId)} inputProps={{ 'aria-label': `Select ${s.studentName}` }} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' }, p: 0.25 }} />
                           <Box sx={{ flex: 1, minWidth: 0, width: '100%' }}>
                             <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
                               <Typography sx={{ fontWeight: 700, color: '#0f172a' }}>{s.studentName}</Typography>
@@ -534,7 +753,9 @@ export default function ManualExaminationAttendanceDialog({ open, onClose, onSav
                 <Stack direction="row" spacing={1} alignItems="center">
                   <Button onClick={() => setStep('select')} startIcon={<ArrowBackOutlinedIcon />} sx={{ textTransform: 'none', color: '#475569' }}>Change Session</Button>
                   <Box sx={{ flex: 1 }} />
-                  <Typography sx={{ fontSize: '0.76rem', color: '#64748b', display: { xs: 'none', md: 'block' } }}>{students.length} students</Typography>
+                  <Typography sx={{ fontSize: '0.76rem', color: '#64748b', display: { xs: 'none', md: 'block' } }}>
+                    {students.length} students · {STATUS_OPTIONS.map((o) => `${o.label}: ${students.filter((s) => (s.status || 'PRESENT') === o.value).length}`).join(' · ')}
+                  </Typography>
                   <Button variant="contained" startIcon={<SaveOutlinedIcon />} onClick={() => setConfirmOpen(true)} disabled={!students.length || saving} sx={{ textTransform: 'none', fontWeight: 700, bgcolor: NAVY, px: 3 }}>Save Attendance</Button>
                 </Stack>
               </Box>

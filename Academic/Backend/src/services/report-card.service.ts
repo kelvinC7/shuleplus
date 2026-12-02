@@ -157,16 +157,16 @@ function withVerifyReportPath(base: string): string {
 function defaultVerifyEndpoint(): string {
   const explicit = publicOrigin(env.REPORT_VERIFY_PUBLIC_URL);
   if (explicit) return withVerifyReportPath(explicit);
-  const parent = publicOrigin(env.PARENT_PORTAL_PUBLIC_URL);
-  if (parent) return withVerifyReportPath(parent);
   const fe = publicOrigin(env.ACADEMIC_PUBLIC_FRONTEND_URL);
   if (fe) return withVerifyReportPath(fe);
+  const parent = publicOrigin(env.PARENT_PORTAL_PUBLIC_URL);
+  if (parent) return withVerifyReportPath(parent);
 
   if (env.NODE_ENV === 'production') {
-    return 'https://parents.shuleplus.rw/verify/report';
+    return 'https://academic.shuleplus.rw/verify/report';
   }
-  const parentDev = env.PARENT_PORTAL_PUBLIC_URL?.replace(/\/$/, '') || 'http://localhost:3049';
-  return withVerifyReportPath(parentDev);
+  const academicDev = env.ACADEMIC_PUBLIC_FRONTEND_URL?.replace(/\/$/, '') || 'http://localhost:3004';
+  return withVerifyReportPath(academicDev);
 }
 
 export function resolveVerifyBase(settingsBase: string | null | undefined): string {

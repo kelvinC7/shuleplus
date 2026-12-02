@@ -27,12 +27,14 @@ import {
   Step,
   StepLabel,
   Stepper,
+  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
+  Tabs,
   TextField,
   Typography,
 } from '@mui/material';
@@ -48,6 +50,7 @@ import EventNoteOutlinedIcon from '@mui/icons-material/EventNoteOutlined';
 import PersonSearchOutlinedIcon from '@mui/icons-material/PersonSearchOutlined';
 import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
 import { toast } from '@/lib/toast';
+import ExaminationRoomSummaryTab from '@/components/ExaminationRoomSummaryTab';
 import {
   getExaminationInvigilatorsContext,
   generateExaminationInvigilators,
@@ -138,6 +141,7 @@ export default function ExaminationInvigilatorsPage() {
   const [coverage, setCoverage] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
   const [assignments, setAssignments] = useState<ExaminationInvigilatorAssignment[]>([]);
+  const [pageTab, setPageTab] = useState<0 | 1>(0);
 
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState(0);
@@ -810,6 +814,18 @@ export default function ExaminationInvigilatorsPage() {
         </Stack>
       </Paper>
 
+      <Paper elevation={0} sx={{ border: '1px solid #e2e8f0', borderRadius: 3, overflow: 'hidden', bgcolor: '#fff' }}>
+        <Tabs value={pageTab} onChange={(_, v) => setPageTab(v as 0 | 1)} sx={{ minHeight: 46, '& .MuiTab-root': { textTransform: 'none', fontWeight: 700, minHeight: 46, color: '#64748b' }, '& .Mui-selected': { color: NAVY }, '& .MuiTabs-indicator': { bgcolor: NAVY, height: 3 } }}>
+          <Tab label="Invigilator Management" value={0} />
+          <Tab label="Room Summary" value={1} />
+        </Tabs>
+      </Paper>
+
+      {pageTab === 1 ? (
+        <ExaminationRoomSummaryTab examTypes={examTypes} lists={lists} />
+      ) : (
+      <>
+
       {loading ? <Box sx={{ py: 5, display: 'grid', placeItems: 'center' }}><CircularProgress /></Box> : null}
 
       {!selectedListId && !selectedExamTypeId ? <Alert severity="info">Select an Examination Type to view all class timetables, or select a specific examination list to view room assignments and coverage.</Alert> : null}
@@ -1396,6 +1412,8 @@ export default function ExaminationInvigilatorsPage() {
           <Button variant="contained" disabled={!addInvigTeacherId || addInvigLoading} onClick={() => void submitAddInvigilator()} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, px: 2.5 }}>{addInvigLoading ? 'Saving...' : 'Add Invigilator'}</Button>
         </DialogActions>
       </Dialog>
+      </>
+      )}
     </Box>
   );
 }

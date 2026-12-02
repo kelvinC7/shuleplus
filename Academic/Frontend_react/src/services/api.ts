@@ -1733,6 +1733,8 @@ export type ExaminationCollisionReport = {
   remainingSeats: number;
   maxSameClassPerRoom?: number;
   maxClassesPerRoom?: number | null;
+  perClassRoomCap?: number;
+  studentsPerBlock?: number | null;
   largestClassLevel: { key: string; count: number };
   largestClass: { key: string; name: string; count: number };
   collisions: Array<{ studentId: string; studentName: string; studentCode?: string | null; className: string; classLevel: string; reason: string }>;
@@ -1755,6 +1757,8 @@ export type ExaminationListPreview = {
   distributionMethod: ExaminationDistributionMethod;
   maxSameClassPerRoom?: number;
   maxClassesPerRoom?: number | null;
+  perClassRoomCap?: number;
+  studentsPerBlock?: number | null;
   allowSameClassExceptions: boolean;
   exceptionCount: number;
   allocationMeta?: any;
@@ -1971,6 +1975,114 @@ export async function getExaminationInvigilatorsContext(params?: { examinationLi
   return res.data.data as ExaminationInvigilatorsContext;
 }
 
+export type ExaminationRoomSummaryRow = {
+  id: string;
+  examinationListId: string;
+  listCode?: string | null;
+  examinationCode?: string | null;
+  examinationName?: string | null;
+  examinationTypeName?: string | null;
+  academicYear: string;
+  term: string;
+  date: string;
+  session: ExaminationSessionPeriod;
+  sessionCode: string;
+  sessionName: string;
+  startTime: string;
+  endTime: string;
+  roomId: string;
+  roomName: string;
+  roomNumber?: string | null;
+  roomCapacity: number;
+  classNames: string[];
+  invigilators: Array<{ id: string; teacherUserId: string; teacherName: string; teacherEmail?: string | null; status: string; assignmentType: string }>;
+  status: 'ASSIGNED' | 'UNASSIGNED';
+  hasConflict?: boolean;
+};
+
+export type ExaminationRoomSummary = {
+  rows: ExaminationRoomSummaryRow[];
+  dates: string[];
+  sessions: Array<{ code: string; name: string; startTime: string; endTime: string }>;
+  rooms: Array<{ id: string; roomName: string; roomNumber?: string | null }>;
+  classes: string[];
+  lists: Array<{ id: string; listCode?: string | null; examinationName?: string | null; examinationTypeId?: string | null; examinationTypeName?: string | null; academicYear: string; term: string }>;
+  stats: { totalRows: number; assignedRows: number; unassignedRows: number; conflictingTeachers: number; examDays: number; rooms: number };
+  conflicts: Array<{ teacherUserId: string; teacherName: string; date: string; sessionCode: string; rooms: string[]; rowIds: string[] }>;
+};
+
+export async function getExaminationRoomSummary(params?: {
+  examinationListId?: string;
+  examinationTypeId?: string;
+  academicYear?: string;
+  term?: string;
+  classId?: string;
+  roomId?: string;
+  fromDate?: string;
+  toDate?: string;
+}) {
+  const res = await api.get('/examination-invigilators/room-summary', { params });
+  return res.data.data as ExaminationRoomSummary;
+}
+
+export type ExaminationAttendanceMonitorRow = {
+  key: string; date: string; session: ExaminationSessionPeriod; sessionCode: string; sessionName: string;
+  startTime: string; endTime: string; courseName?: string | null; roomId: string; roomName: string;
+  roomNumber?: string | null; classNames: string[]; expected: number; present: number; absent: number;
+  excused: number; notChecked: number; completion: number; status: 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED' | 'NOT_DONE';
+};
+
+export type ExaminationAttendanceOverview = {
+  list: {
+    id: string; listCode?: string | null; examinationCode?: string | null; examinationName: string;
+    examinationTypeName?: string | null; academicYear: string; term: string; status: string;
+    startDate?: string | null; endDate?: string | null;
+  };
+  columns: Array<{ key: string; date: string; session: ExaminationSessionPeriod; sessionCode: string; sessionName: string; startTime: string; endTime: string; courseName?: string | null }>;
+  monitoring: {
+    rows: ExaminationAttendanceMonitorRow[];
+    allRows: ExaminationAttendanceMonitorRow[];
+    summary: {
+      expected: number; present: number; absent: number; excused: number; notChecked: number;
+      completion: number; totalRooms: number;
+      statusCounts: { notStarted: number; inProgress: number; completed: number; notDone: number };
+    };
+  };
+  register: {
+    students: Array<{
+      id: string; studentId: string; studentCode?: string | null; studentName: string; classId?: string | null;
+      className: string; roomId: string; roomName: string; roomNumber?: string | null;
+      cells: Record<string, { status: string | null; expected: boolean; label: string; markedAt?: string | null; markedByName?: string | null; notes?: string | null }>;
+      summary: { expected: number; checked: number; notChecked: number; present: number; absent: number; late: number; excused: number; attendanceRate: number };
+    }>;
+    columns: ExaminationAttendanceOverview['columns'];
+    totalStudents: number;
+    summary: { expected: number; checked: number; notChecked: number; present: number; absent: number; excused: number; late: number };
+  };
+  recentCheckIns: Array<{
+    id: string; studentId: string; studentName: string; studentCode?: string | null; className?: string | null;
+    roomId: string; roomName: string; roomNumber?: string | null; examDate: string; sessionCode: string;
+    sessionName: string; status: string; markedAt?: string | null; markedByName?: string | null;
+  }>;
+  filters: {
+    dates: string[];
+    sessions: Array<{ code: string; name: string; startTime: string; endTime: string }>;
+    rooms: Array<{ id: string; roomName: string; roomNumber?: string | null }>;
+    classes: string[];
+  };
+};
+
+export async function getExaminationAttendanceOverview(params: {
+  examinationListId: string;
+  date?: string;
+  sessionCode?: string;
+  roomId?: string;
+  classId?: string;
+}) {
+  const res = await api.get('/examination-invigilators/attendance/overview', { params });
+  return res.data.data as ExaminationAttendanceOverview;
+}
+
 export async function getExaminationInvigilatorsDashboard(examinationListId: string) {
   const res = await api.get('/examination-invigilators/dashboard', { params: { examinationListId } });
   return res.data.data as { stats: { totalExaminationDays: number; totalExaminationRooms: number; availableTeachers: number; assignedInvigilators: number; unassignedRooms: number; totalAssignments: number }; selected: ExaminationInvigilatorsContext['selected']; teachers: ExaminationInvigilatorTeacher[] };
@@ -2122,6 +2234,7 @@ export async function markExaminationAttendance(body: {
   records: Array<{ studentId: string; status: string; notes?: string }>;
   manualAttendance?: boolean;
   reason?: string;
+  recordedAt?: string;
 }) {
   const res = await api.post('/examination-invigilators/attendance', body);
   return res.data.data as Awaited<ReturnType<typeof getExaminationAttendanceSession>>;

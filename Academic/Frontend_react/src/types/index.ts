@@ -534,6 +534,7 @@ export interface ReportCardDataV2 {
     courseComplete?: boolean;
     missingComponents?: string[];
     isCore?: boolean;
+    category?: string | null;
     termResults?: Array<{
       term: string;
       categoryScores: Record<

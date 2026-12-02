@@ -16,6 +16,8 @@ import {
   BookOpen,
   Wand2,
   Sparkles,
+  Search,
+  Layers,
 } from 'lucide-react';
 import { TIMETABLE_TABS } from '@/config/timetable-nav';
 import { useTimetableTab } from '@/contexts/timetable-tab-context';
@@ -771,6 +773,7 @@ function TeachersTab({
   const [isNew, setIsNew] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TeacherProfile | null>(null);
   const [saving, setSaving] = useState(false);
+  const [teacherSearch, setTeacherSearch] = useState('');
 
   const emptyProfile = (): TeacherProfile => ({
     id: '',
@@ -871,27 +874,68 @@ function TeachersTab({
     }
   }
 
+  const tq = teacherSearch.trim().toLowerCase();
+  const filteredProfiles = tq
+    ? profiles.filter((p) =>
+        p.teacherName.toLowerCase().includes(tq) ||
+        (p.employeeNumber ?? '').toLowerCase().includes(tq) ||
+        (p.position ?? '').toLowerCase().includes(tq)
+      )
+    : profiles;
+  const portalEnabledCount = profiles.filter((p) => p.portalEnabled).length;
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted">Configure available days and portal access for each teacher.</p>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {[
+          { label: 'Total teachers', value: profiles.length, icon: Users },
+          { label: 'Portal enabled', value: portalEnabledCount, icon: CheckCircle2 },
+          { label: 'Profiles shown', value: filteredProfiles.length, icon: Search },
+        ].map((stat) => {
+          const Icon = stat.icon;
+          return (
+            <div key={stat.label} className="rounded-2xl border border-border bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-muted">{stat.label}</p>
+                  <p className="mt-1 text-2xl font-extrabold text-navy">{stat.value}</p>
+                </div>
+                <div className="rounded-xl bg-primary/10 p-2.5 text-navy"><Icon size={18} /></div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-col gap-3 rounded-2xl border border-border bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative w-full sm:max-w-sm">
+          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+          <input
+            className="input w-full !rounded-xl !py-2.5 !pl-9 !pr-3 text-sm"
+            value={teacherSearch}
+            onChange={(e) => setTeacherSearch(e.target.value)}
+            placeholder="Search teacher name, staff ID, or position..."
+          />
+        </div>
         <button type="button" className="btn-primary py-2.5" onClick={openAdd}>
           <Plus size={16} /> Add Teacher
         </button>
       </div>
 
-      {!profiles.length ? (
+      {!filteredProfiles.length ? (
         <div className="rounded-2xl border border-dashed border-border bg-slate-50/60 px-6 py-12 text-center">
           <Users size={32} className="mx-auto text-muted/40" />
-          <p className="mt-3 font-semibold text-navy">No teachers yet</p>
-          <p className="mt-1 text-sm text-muted">Add a teacher profile or create assignments first.</p>
-          <button type="button" className="btn-primary mt-4 py-2.5" onClick={openAdd}>
-            <Plus size={16} /> Add Teacher
-          </button>
+          <p className="mt-3 font-semibold text-navy">{profiles.length ? 'No teachers match your search' : 'No teachers yet'}</p>
+          <p className="mt-1 text-sm text-muted">{profiles.length ? 'Try a different name, staff ID, or position.' : 'Add a teacher profile or create assignments first.'}</p>
+          {!profiles.length ? (
+            <button type="button" className="btn-primary mt-4 py-2.5" onClick={openAdd}>
+              <Plus size={16} /> Add Teacher
+            </button>
+          ) : null}
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {profiles.map((p) => (
+          {filteredProfiles.map((p) => (
             <div
               key={p.id || p.teacherUserId}
               className="group hr-card flex items-start justify-between gap-3 p-4 transition hover:border-primary/25"
@@ -1123,12 +1167,24 @@ function CoursesTab({
   const sortedCourses = [...courses].sort((a, b) =>
     a.subjectName.localeCompare(b.subjectName) || (a.courseCode ?? '').localeCompare(b.courseCode ?? '')
   );
+  const [courseSearch, setCourseSearch] = useState('');
+  const q = courseSearch.trim().toLowerCase();
+  const filteredCourses = q
+    ? sortedCourses.filter((c) =>
+        c.subjectName.toLowerCase().includes(q) || (c.courseCode ?? '').toLowerCase().includes(q) || (c.category ?? '').toLowerCase().includes(q)
+      )
+    : sortedCourses;
+  const filteredAssignmentOnly = q
+    ? assignmentOnlySubjects.filter((n) => n.toLowerCase().includes(q))
+    : assignmentOnlySubjects;
+  const categoryCount = new Set(courses.map((c) => (c.category ?? '').trim()).filter(Boolean)).size;
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CourseConfig | null>(null);
   const [originalSubjectName, setOriginalSubjectName] = useState<string | null>(null);
   const [rules, setRules] = useState<CourseSchedulingRules>({ ...DEFAULT_SCHEDULING_RULES });
   const [isNew, setIsNew] = useState(false);
+  const [extraCourses, setExtraCourses] = useState<string[]>([]);
   const [rooms, setRooms] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string; code?: string | null } | null>(
     null
@@ -1151,6 +1207,7 @@ function CoursesTab({
     setEditing(empty);
     setOriginalSubjectName(null);
     setRules(initRulesFromCourse(empty));
+    setExtraCourses([]);
     setIsNew(true);
     setModalOpen(true);
   }
@@ -1159,6 +1216,7 @@ function CoursesTab({
     setEditing({ ...course, periodsPerWeek: course.periodsPerWeek ?? 1 });
     setOriginalSubjectName(course.subjectName);
     setRules(initRulesFromCourse(course));
+    setExtraCourses([]);
     setIsNew(false);
     setModalOpen(true);
   }
@@ -1172,6 +1230,7 @@ function CoursesTab({
     setEditing({ ...base, periodsPerWeek: base.periodsPerWeek ?? 1 });
     setOriginalSubjectName(name);
     setRules(initRulesFromCourse(base));
+    setExtraCourses([]);
     setIsNew(true);
     setModalOpen(true);
   }
@@ -1180,6 +1239,7 @@ function CoursesTab({
     setModalOpen(false);
     setEditing(null);
     setOriginalSubjectName(null);
+    setExtraCourses([]);
     setIsNew(false);
   }
 
@@ -1190,21 +1250,76 @@ function CoursesTab({
       rules,
     );
     await onSave(payload, originalSubjectName ?? undefined, isNew);
+    if (isNew) {
+      const names = extraCourses
+        .map((n) => n.trim())
+        .filter(Boolean)
+        .filter((n, i, arr) => arr.findIndex((x) => x.toLowerCase() === n.toLowerCase()) === i)
+        .filter((n) => n.toLowerCase() !== payload.subjectName.toLowerCase());
+      if (names.length) {
+        const usedColors = courses.map((c) => c.color);
+        for (const name of names) {
+          const extra = buildCoursePayload(
+            {
+              ...payload,
+              id: '',
+              subjectName: name,
+              courseCode: null,
+              codeMode: 'AUTOMATIC',
+              color: nextUnusedCourseColor(usedColors),
+            },
+            rules,
+          );
+          await onSave(extra, undefined, true);
+          usedColors.push(extra.color ?? null);
+        }
+      }
+    }
     closeModal();
   }
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted">
-          Set default report marks, periods per week, room needs, and scheduling rules for each course.
-        </p>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          { label: 'Total courses', value: courses.length, icon: BookOpen },
+          { label: 'Categories', value: categoryCount, icon: Layers },
+          { label: 'Assigned only', value: assignmentOnlySubjects.length, icon: FileText },
+          { label: 'Total assignments', value: assignments.length, icon: Users },
+        ].map((stat) => {
+          const Icon = stat.icon;
+          return (
+            <div key={stat.label} className="rounded-2xl border border-border bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-muted">{stat.label}</p>
+                  <p className="mt-1 text-2xl font-extrabold text-navy">{stat.value}</p>
+                </div>
+                <div className="rounded-xl bg-primary/10 p-2.5 text-navy">
+                  <Icon size={18} />
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-col gap-3 rounded-2xl border border-border bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative w-full sm:max-w-sm">
+          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+          <input
+            className="input w-full !rounded-xl !py-2.5 !pl-9 !pr-3 text-sm"
+            value={courseSearch}
+            onChange={(e) => setCourseSearch(e.target.value)}
+            placeholder="Search course name or code..."
+          />
+        </div>
         <button type="button" className="btn-primary py-2.5" onClick={openAdd}>
           <Plus size={16} /> Add Course
         </button>
       </div>
 
-      {!sortedCourses.length && !assignmentOnlySubjects.length ? (
+      {!filteredCourses.length && !filteredAssignmentOnly.length ? (
         <div className="rounded-2xl border border-dashed border-border bg-slate-50/60 px-6 py-12 text-center">
           <BookOpen size={32} className="mx-auto text-muted/40" />
           <p className="mt-3 font-semibold text-navy">No courses yet</p>
@@ -1215,7 +1330,7 @@ function CoursesTab({
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {sortedCourses.map((displayCfg) => (
+          {filteredCourses.map((displayCfg) => (
               <div
                 key={displayCfg.id}
                 className="group hr-card flex items-center justify-between gap-3 p-4 transition hover:border-primary/25"
@@ -1271,6 +1386,11 @@ function CoursesTab({
                         Core
                       </span>
                     )}
+                    {displayCfg.category ? (
+                      <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800">
+                        {displayCfg.category}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
                 <div className="flex shrink-0 gap-1">
@@ -1299,7 +1419,7 @@ function CoursesTab({
                 </div>
               </div>
           ))}
-          {assignmentOnlySubjects.map((subject) => {
+          {filteredAssignmentOnly.map((subject) => {
             const displayCfg = {
               ...emptyCourseConfig(courses.map((c) => c.color)),
               subjectName: subject,
@@ -1382,6 +1502,8 @@ function CoursesTab({
             rooms={rooms}
             isNew={isNew}
             allCourses={courses}
+            extraCourses={extraCourses}
+            onExtraCoursesChange={setExtraCourses}
             onChange={setEditing}
             onRulesChange={setRules}
           />

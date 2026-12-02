@@ -87,6 +87,20 @@ export class ExaminationInvigilatorController {
     } catch (e) { next(e); }
   }
 
+  async roomSummary(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const data = await examinationInvigilatorService.roomSummary(org(req), req.query);
+      res.json({ success: true, data });
+    } catch (e) { next(e); }
+  }
+
+  async attendanceOverview(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const data = await examinationInvigilatorService.attendanceOverview(org(req), req.query);
+      res.json({ success: true, data });
+    } catch (e) { next(e); }
+  }
+
   async listAttendance(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
       const data = await examinationInvigilatorService.listExamAttendance(org(req), req.query);

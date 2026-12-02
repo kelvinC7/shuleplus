@@ -1,6 +1,7 @@
 'use client';
 
 import { Minus, Plus } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { TextField, SelectField } from '@/components/form-fields';
 import type { CourseConfig, CourseSchedulingRules, TeacherAssignment } from '@/types';
 import {
@@ -94,6 +95,8 @@ export function CourseSchedulingForm({
   rooms,
   isNew,
   allCourses = [],
+  extraCourses = [],
+  onExtraCoursesChange,
   onChange,
   onRulesChange,
 }: {
@@ -103,6 +106,8 @@ export function CourseSchedulingForm({
   rooms: string[];
   isNew: boolean;
   allCourses?: CourseConfig[];
+  extraCourses?: string[];
+  onExtraCoursesChange?: (value: string[]) => void;
   onChange: (next: CourseConfig) => void;
   onRulesChange: (next: CourseSchedulingRules) => void;
 }) {
@@ -115,6 +120,22 @@ export function CourseSchedulingForm({
     .map((c) => c.courseCode!) ;
   const autoPreview = previewAutoCourseCode(course.subjectName || 'Course', existingCodes);
   const codeLocked = !isNew && related.length > 0;
+  const categorySuggestions = [...new Set(
+    allCourses
+      .map((c) => (c.category ?? '').trim())
+      .filter((c) => Boolean(c)),
+  )].sort((a, b) => a.localeCompare(b));
+  const canAddExtra = Boolean(isNew && !course.id && onExtraCoursesChange);
+  const [categoryEnabled, setCategoryEnabled] = useState(Boolean((course.category ?? '').trim()));
+  const [extraEnabled, setExtraEnabled] = useState(extraCourses.length > 0);
+
+  useEffect(() => {
+    if ((course.category ?? '').trim()) setCategoryEnabled(true);
+  }, [course.category]);
+
+  useEffect(() => {
+    if (extraCourses.length > 0) setExtraEnabled(true);
+  }, [extraCourses.length]);
 
   function patchRules(patch: Partial<CourseSchedulingRules>) {
     onRulesChange({ ...rules, ...patch });
@@ -153,9 +174,132 @@ export function CourseSchedulingForm({
 
       <section className="space-y-3">
         <SectionHeader
-          title="Report card category"
-          description="Core subjects appear first on Academic student reports."
+          title="Report card grouping"
+          description="Group courses under a report-card category and optionally add multiple courses in the same category."
         />
+
+        <div className="rounded-2xl border border-border/80 bg-slate-50/60 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-navy">Add category</p>
+              <p className="text-xs text-muted">Off by default. Turn on to assign this course to a report-card category.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !categoryEnabled;
+                setCategoryEnabled(next);
+                if (!next) {
+                  onChange({ ...course, category: null });
+                  setExtraEnabled(false);
+                  onExtraCoursesChange?.([]);
+                }
+              }}
+              className={`relative inline-flex h-7 w-12 items-center rounded-full transition ${categoryEnabled ? 'bg-navy' : 'bg-slate-300'}`}
+              aria-pressed={categoryEnabled}
+              aria-label="Toggle course category"
+            >
+              <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${categoryEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
+            </button>
+          </div>
+
+          {categoryEnabled ? (
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-muted">Course category</label>
+                <input
+                  className="input !rounded-xl !py-2.5 !px-3.5 !text-sm"
+                  list="course-category-suggestions"
+                  value={course.category ?? ''}
+                  onChange={(e) => onChange({ ...course, category: e.target.value })}
+                  placeholder="e.g. NUMBERS, ENGLISH, HEALTH HABITS"
+                />
+                <datalist id="course-category-suggestions">
+                  {categorySuggestions.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+                {categorySuggestions.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {categorySuggestions.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => onChange({ ...course, category: c })}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                          (course.category ?? '').trim().toLowerCase() === c.toLowerCase()
+                            ? 'border-navy bg-navy text-white'
+                            : 'border-border bg-white text-muted hover:border-primary/40 hover:text-navy'
+                        }`}
+                      >
+                        {c}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {canAddExtra ? (
+                <div className="rounded-xl border border-border bg-white p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-navy">Add more courses under this category</p>
+                      <p className="text-[11px] text-muted">Off by default. Add multiple course names with the same category/settings.</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !extraEnabled;
+                        setExtraEnabled(next);
+                        if (!next) onExtraCoursesChange?.([]);
+                        if (next && extraCourses.length === 0) onExtraCoursesChange?.(['']);
+                      }}
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition ${extraEnabled ? 'bg-primary' : 'bg-slate-300'}`}
+                      aria-pressed={extraEnabled}
+                    >
+                      <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${extraEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
+                    </button>
+                  </div>
+
+                  {extraEnabled ? (
+                    <div className="mt-3 space-y-2">
+                      {extraCourses.map((name, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <input
+                            className="input !rounded-xl !py-2 !px-3 !text-sm"
+                            value={name}
+                            onChange={(e) => {
+                              const next = [...extraCourses];
+                              next[idx] = e.target.value;
+                              onExtraCoursesChange?.(next);
+                            }}
+                            placeholder={`Course ${idx + 2} name`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onExtraCoursesChange?.(extraCourses.filter((_, i) => i !== idx))}
+                            className="rounded-lg border border-red-200 p-2 text-red-500 hover:bg-red-50"
+                            aria-label="Remove course"
+                          >
+                            <Minus size={14} />
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => onExtraCoursesChange?.([...extraCourses, ''])}
+                        className="inline-flex items-center gap-1 rounded-lg border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-navy hover:bg-primary/15"
+                      >
+                        <Plus size={14} /> Add another course
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
         <div className="grid gap-2 sm:grid-cols-2">
           <RadioCard
             label="Core course"
@@ -569,5 +713,6 @@ export function emptyCourseConfig(existingColors: Array<string | null | undefine
     schedulingRules: { ...DEFAULT_SCHEDULING_RULES },
     isCore: true,
     defaultCourseMarks: null,
+    category: null,
   };
 }

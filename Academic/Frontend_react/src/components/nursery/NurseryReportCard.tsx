@@ -87,6 +87,63 @@ function SubjectRow({ subject }: { subject: NurseryReportSubject }) {
   );
 }
 
+function LearningAreaHeader({ area }: { area: string }) {
+  return (
+    <Box
+      component="tr"
+      sx={{
+        '& td': {
+          py: 0.55,
+          px: 1,
+          bgcolor: '#eef2f8',
+          color: NAVY,
+          fontWeight: 800,
+          fontSize: '0.6875rem',
+          letterSpacing: '0.06em',
+          textTransform: 'uppercase',
+          borderTop: '1px solid #cbd5e1',
+          borderBottom: '1px solid #dbe3ec',
+        },
+      }}
+    >
+      <td colSpan={2} style={{ textAlign: 'left' }}>
+        {area}
+      </td>
+    </Box>
+  );
+}
+
+function LearningAreaSubtotal({ area, subjects }: { area: string; subjects: NurseryReportSubject[] }) {
+  const scored = subjects.filter(
+    (subject) => subject.contributesToTotal && subject.score != null && Number.isFinite(Number(subject.score))
+  );
+  const earned = scored.reduce((sum, subject) => sum + Number(subject.score), 0);
+  const possible = scored.reduce((sum, subject) => sum + Number(subject.maxMark || 0), 0);
+  const percentage = possible > 0 ? Math.round((earned / possible) * 10000) / 100 : null;
+  return (
+    <Box
+      component="tr"
+      sx={{
+        '& td': {
+          py: 0.5,
+          px: 1,
+          bgcolor: '#f8fafc',
+          fontWeight: 800,
+          fontSize: '0.6875rem',
+          color: '#334155',
+          borderTop: '1px dashed #cbd5e1',
+          borderBottom: '1px solid #e2e8f0',
+        },
+      }}
+    >
+      <td style={{ textAlign: 'left' }}>Subtotal — {area}</td>
+      <td style={{ textAlign: 'right' }}>
+        {percentage == null ? '—' : `${fmt(percentage, 2)}%`}
+      </td>
+    </Box>
+  );
+}
+
 function SectionTitle({ children }: { children: ReactNode }) {
   return (
     <Typography
@@ -130,6 +187,26 @@ export default function NurseryReportCard({ report, documentRef }: Props) {
     seenSubjects.add(key);
     return true;
   });
+  const subjectGroups = (() => {
+    const buckets = new Map<string, NurseryReportSubject[]>();
+    const uncategorized: NurseryReportSubject[] = [];
+    for (const subject of uniqueSubjects) {
+      const area = (subject.learningArea ?? '').trim();
+      if (!area) {
+        uncategorized.push(subject);
+        continue;
+      }
+      const key = area.toUpperCase();
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key)!.push(subject);
+    }
+    const out = [...buckets.entries()].map(([key, subjects]) => ({
+      learningArea: subjects[0]?.learningArea?.trim() || key,
+      subjects,
+    }));
+    if (uncategorized.length) out.push({ learningArea: 'GENERAL', subjects: uncategorized });
+    return out;
+  })();
   const reportDate = fmtDate(report.meta.generatedAt);
   const teacherTitle = template.teacherTitle || 'Class Teacher';
   const parentLabel = template.parentLabel || 'Parent / Guardian';
@@ -319,9 +396,13 @@ export default function NurseryReportCard({ report, documentRef }: Props) {
                 </thead>
                 <tbody>
                   {uniqueSubjects.length ? (
-                    uniqueSubjects.map((subject) => (
-                      <Fragment key={subject.subjectId}>
-                        <SubjectRow subject={subject} />
+                    subjectGroups.map((group) => (
+                      <Fragment key={group.learningArea}>
+                        <LearningAreaHeader area={group.learningArea} />
+                        {group.subjects.map((subject) => (
+                          <SubjectRow key={subject.subjectId} subject={subject} />
+                        ))}
+                        <LearningAreaSubtotal area={group.learningArea} subjects={group.subjects} />
                       </Fragment>
                     ))
                   ) : (

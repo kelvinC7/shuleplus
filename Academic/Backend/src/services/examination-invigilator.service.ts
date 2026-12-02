@@ -306,6 +306,593 @@ export class ExaminationInvigilatorService {
     };
   }
 
+  /**
+   * Examination Invigilators → Room Summary.
+   * Aggregates every room + session + class + invigilator across the whole
+   * examination period, including rooms/sessions with no invigilator assigned
+   * and teachers double-booked into overlapping sessions.
+   */
+  async roomSummary(organizationId: string, query: any = {}) {
+    const listWhere: any = { organizationId };
+    const and: any[] = [];
+    if (query.examinationListId) listWhere.id = String(query.examinationListId);
+    if (query.examinationTypeId) {
+      const typeId = String(query.examinationTypeId);
+      // Lists may store the type directly or only on their timetable.
+      and.push({ OR: [{ examinationTypeId: typeId }, { examinationTimetable: { examinationTypeId: typeId } }] });
+    }
+    if (query.academicYear) listWhere.academicYear = String(query.academicYear);
+    if (query.term) listWhere.term = String(query.term);
+    if (and.length) listWhere.AND = and;
+
+    const lists = await prisma.examinationList.findMany({
+      where: listWhere,
+      include: {
+        rooms: { orderBy: { sortOrder: 'asc' }, include: { allocations: true } },
+        classes: true,
+        examinationType: { select: { id: true, name: true } },
+        examinationTimetable: {
+          include: { slots: { orderBy: [{ examDate: 'asc' }, { startTime: 'asc' }, { sessionCode: 'asc' }] } },
+        },
+      },
+      orderBy: [{ academicYear: 'desc' }, { createdAt: 'desc' }],
+    });
+    if (!lists.length) {
+      return {
+        rows: [], dates: [], sessions: [], rooms: [], classes: [], lists: [],
+        stats: { totalRows: 0, assignedRows: 0, unassignedRows: 0, conflictingTeachers: 0, examDays: 0, rooms: 0 },
+        conflicts: [],
+      };
+    }
+
+    const listIds = lists.map((l) => l.id);
+    const classIds = [...new Set(lists.flatMap((l) => [
+      ...l.classes.map((c) => c.classId),
+      ...l.rooms.flatMap((r) => r.allocations.map((a) => a.classId)),
+    ].filter(Boolean)))] as string[];
+    const typeIds = [...new Set(lists.flatMap((l) => [l.examinationTypeId, l.examinationTimetable?.examinationTypeId]).filter(Boolean))] as string[];
+
+    const [assignments, timetables] = await Promise.all([
+      prisma.examinationInvigilatorAssignment.findMany({
+        where: { organizationId, examinationListId: { in: listIds } },
+        orderBy: [{ examDate: 'asc' }, { startTime: 'asc' }, { roomName: 'asc' }, { teacherName: 'asc' }],
+      }),
+      prisma.classExaminationTimetable.findMany({
+        where: {
+          organizationId,
+          ...(typeIds.length ? { examinationTypeId: { in: typeIds } } : {}),
+          ...(classIds.length ? { classId: { in: classIds } } : {}),
+        },
+        include: { slots: { orderBy: [{ examDate: 'asc' }, { startTime: 'asc' }, { sessionCode: 'asc' }] } },
+      }),
+    ]);
+
+    const norm = (v: any) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const base = (v: any) => norm(v).replace(/\s+[a-z]$/i, '').trim();
+    const slotMaps = new Map<string, Map<string, any>>();
+    const putSlotMap = (key: string, slots: any[]) => {
+      if (!key) return;
+      if (!slotMaps.has(key)) slotMaps.set(key, new Map());
+      const map = slotMaps.get(key)!;
+      for (const slot of slots || []) {
+        const sk = sessionKey(slot.examDate, sessionCodeOf(slot));
+        if (!map.has(sk)) map.set(sk, slot);
+      }
+    };
+    for (const tt of timetables) {
+      putSlotMap(tt.classId, tt.slots || []);
+      putSlotMap(`name:${norm(tt.className)}`, tt.slots || []);
+      const b = base(tt.className);
+      if (b && b !== norm(tt.className)) putSlotMap(`base:${b}`, tt.slots || []);
+    }
+    const slotsForClass = (classId?: string | null, className?: string | null) => {
+      const n = norm(className);
+      const b = base(className);
+      return slotMaps.get(String(classId || '')) || slotMaps.get(`name:${n}`) || (b ? slotMaps.get(`base:${b}`) : undefined) || (b ? slotMaps.get(`name:${b}`) : undefined);
+    };
+
+    const fromKey = query.fromDate ? toDateKey(String(query.fromDate)) : '';
+    const toKey = query.toDate ? toDateKey(String(query.toDate)) : '';
+    const classFilter = String(query.classId || '').trim();
+    const roomFilter = String(query.roomId || '').trim();
+
+    const assignmentKey = (a: any) => `${a.examinationListId}|${a.roomId}|${toDateKey(a.examDate)}|${sessionCodeOf(a)}`;
+    const assignmentsByKey = new Map<string, any[]>();
+    for (const a of assignments) {
+      const key = assignmentKey(a);
+      if (!assignmentsByKey.has(key)) assignmentsByKey.set(key, []);
+      assignmentsByKey.get(key)!.push(a);
+    }
+
+    const rows: any[] = [];
+    for (const list of lists) {
+      const listSlots = (list.examinationTimetable?.slots || []) as any[];
+      for (const room of list.rooms) {
+        if (roomFilter && room.id !== roomFilter) continue;
+        const allocClasses = new Map<string, string>();
+        for (const a of room.allocations) {
+          const key = a.classId || norm(a.className);
+          if (key && !allocClasses.has(key)) allocClasses.set(key, a.className || a.classId || 'Class');
+        }
+        if (!allocClasses.size && list.examinationTimetable?.classId) {
+          allocClasses.set(list.examinationTimetable.classId, list.examinationTimetable.className || 'Class');
+        }
+        const targetClasses = [...allocClasses.entries()].filter(([classId, className]) => {
+          if (!classFilter) return true;
+          return classId === classFilter || norm(className) === norm(classFilter) || String(classId) === classFilter;
+        });
+        if (!targetClasses.length) continue;
+
+        const slotRows = new Map<string, { slot: any; classNames: string[] }>();
+        let usedClassTimetable = false;
+        for (const [classId, className] of targetClasses) {
+          const map = slotsForClass(classId, className);
+          if (!map || !map.size) continue;
+          usedClassTimetable = true;
+          for (const [key, slot] of map.entries()) {
+            if (!slotRows.has(key)) slotRows.set(key, { slot, classNames: [] });
+            slotRows.get(key)!.classNames.push(className);
+          }
+        }
+        if (!usedClassTimetable) {
+          for (const slot of listSlots) {
+            const key = sessionKey(slot.examDate, sessionCodeOf(slot));
+            if (!slotRows.has(key)) slotRows.set(key, { slot, classNames: targetClasses.map(([, name]) => name) });
+          }
+        }
+
+        for (const { slot, classNames } of slotRows.values()) {
+          const date = toDateKey(slot.examDate);
+          if (fromKey && date < fromKey) continue;
+          if (toKey && date > toKey) continue;
+          const sessionCode = sessionCodeOf(slot);
+          const assigned = assignmentsByKey.get(`${list.id}|${room.id}|${date}|${sessionCode}`) || [];
+          rows.push({
+            id: `${list.id}|${room.id}|${date}|${sessionCode}`,
+            examinationListId: list.id,
+            listCode: list.listCode || null,
+            examinationCode: list.examinationCode || list.examinationTimetable?.examinationCode || null,
+            examinationName: list.examinationName || list.examinationType?.name || list.examinationTimetable?.name || 'Examination',
+            examinationTypeId: list.examinationTypeId || list.examinationTimetable?.examinationTypeId || null,
+            examinationTypeName: list.examinationType?.name || null,
+            academicYear: list.academicYear,
+            term: list.term,
+            date,
+            session: slot.session,
+            sessionCode,
+            sessionName: sessionNameOf(slot),
+            startTime: slot.startTime || '',
+            endTime: slot.endTime || '',
+            roomId: room.id,
+            roomName: room.roomName,
+            roomNumber: room.roomNumber || null,
+            roomCapacity: room.capacity,
+            classNames: [...new Set(classNames)].sort(),
+            invigilators: assigned.map((a: any) => ({
+              id: a.id,
+              teacherUserId: a.teacherUserId,
+              teacherName: a.teacherName,
+              teacherEmail: a.teacherEmail || null,
+              status: a.status,
+              assignmentType: a.assignmentType,
+            })),
+            status: assigned.length ? 'ASSIGNED' : 'UNASSIGNED',
+          });
+        }
+      }
+    }
+
+    // Overlap conflicts: the same teacher in two rooms whose session times overlap.
+    const mins = (t?: string | null) => {
+      const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(t || '').trim());
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    };
+    const byTeacherDay = new Map<string, any[]>();
+    for (const row of rows) {
+      for (const inv of row.invigilators) {
+        const key = `${inv.teacherUserId}|${row.date}`;
+        if (!byTeacherDay.has(key)) byTeacherDay.set(key, []);
+        byTeacherDay.get(key)!.push({ row, inv });
+      }
+    }
+    const conflictKeys = new Set<string>();
+    const conflicts: any[] = [];
+    for (const [, entries] of byTeacherDay) {
+      for (let i = 0; i < entries.length; i += 1) {
+        for (let j = i + 1; j < entries.length; j += 1) {
+          const a = entries[i];
+          const b = entries[j];
+          if (a.row.id === b.row.id) continue;
+          const aStart = mins(a.row.startTime);
+          const aEnd = mins(a.row.endTime);
+          const bStart = mins(b.row.startTime);
+          const bEnd = mins(b.row.endTime);
+          const overlap = aStart != null && aEnd != null && bStart != null && bEnd != null
+            ? aStart < bEnd && bStart < aEnd
+            : a.row.sessionCode === b.row.sessionCode;
+          if (!overlap) continue;
+          conflictKeys.add(a.row.id);
+          conflictKeys.add(b.row.id);
+          conflicts.push({
+            teacherUserId: a.inv.teacherUserId,
+            teacherName: a.inv.teacherName,
+            date: a.row.date,
+            sessionCode: a.row.sessionCode,
+            rooms: [a.row.roomName, b.row.roomName],
+            rowIds: [a.row.id, b.row.id],
+          });
+        }
+      }
+    }
+    for (const row of rows) row.hasConflict = conflictKeys.has(row.id);
+
+    rows.sort((a, b) => a.date.localeCompare(b.date) || String(a.startTime).localeCompare(String(b.startTime)) || a.roomName.localeCompare(b.roomName));
+
+    const dates = [...new Set(rows.map((r) => r.date))].sort();
+    const sessionsMap = new Map<string, any>();
+    for (const row of rows) if (!sessionsMap.has(row.sessionCode)) sessionsMap.set(row.sessionCode, { code: row.sessionCode, name: row.sessionName, startTime: row.startTime, endTime: row.endTime });
+    const roomsMap = new Map<string, any>();
+    for (const row of rows) if (!roomsMap.has(row.roomId)) roomsMap.set(row.roomId, { id: row.roomId, roomName: row.roomName, roomNumber: row.roomNumber });
+    const classesSet = new Set<string>();
+    for (const row of rows) for (const c of row.classNames) classesSet.add(c);
+    const assignedRows = rows.filter((r) => r.invigilators.length > 0).length;
+
+    return {
+      rows,
+      dates,
+      sessions: [...sessionsMap.values()].sort((a, b) => String(a.startTime).localeCompare(String(b.startTime))),
+      rooms: [...roomsMap.values()].sort((a, b) => a.roomName.localeCompare(b.roomName)),
+      classes: [...classesSet].sort(),
+      lists: lists.map((l) => ({
+        id: l.id,
+        listCode: l.listCode,
+        examinationName: l.examinationName || l.examinationType?.name || null,
+        examinationTypeId: l.examinationTypeId || l.examinationTimetable?.examinationTypeId || l.examinationType?.id || null,
+        examinationTypeName: l.examinationType?.name || null,
+        academicYear: l.academicYear,
+        term: l.term,
+      })),
+      stats: {
+        totalRows: rows.length,
+        assignedRows,
+        unassignedRows: rows.length - assignedRows,
+        conflictingTeachers: new Set(conflicts.map((c) => c.teacherUserId)).size,
+        examDays: dates.length,
+        rooms: roomsMap.size,
+      },
+      conflicts,
+    };
+  }
+
+  /**
+   * Examination Lists → View → Attendance.
+   * Returns monitoring rows (per room/date/session), the dynamic register for
+   * every allocated student, and recent check-ins for the live monitor.
+   */
+  async attendanceOverview(organizationId: string, query: any = {}) {
+    const examinationListId = String(query.examinationListId || '');
+    if (!examinationListId) throw new AppError(400, 'examinationListId is required');
+
+    const list = await prisma.examinationList.findFirst({
+      where: { id: examinationListId, organizationId },
+      include: {
+        examinationType: { select: { id: true, name: true } },
+        examinationTimetable: {
+          include: { slots: { orderBy: [{ examDate: 'asc' }, { startTime: 'asc' }, { sessionCode: 'asc' }], include: { courses: true } } },
+        },
+        rooms: { orderBy: { sortOrder: 'asc' }, include: { allocations: { orderBy: [{ className: 'asc' }, { studentName: 'asc' }] } } },
+        classes: { orderBy: { className: 'asc' } },
+        allocations: true,
+      },
+    });
+    if (!list) throw new AppError(404, 'Examination list not found');
+
+    const classIds = [...new Set([
+      ...list.classes.map((c) => c.classId),
+      ...list.rooms.flatMap((r) => r.allocations.map((a) => a.classId)),
+    ].filter(Boolean))] as string[];
+    const typeIds = [list.examinationTypeId, list.examinationTimetable?.examinationTypeId].filter(Boolean) as string[];
+
+    const [timetables, attendance] = await Promise.all([
+      prisma.classExaminationTimetable.findMany({
+        where: {
+          organizationId,
+          ...(classIds.length ? { classId: { in: classIds } } : {}),
+          ...(typeIds.length ? { examinationTypeId: { in: typeIds } } : {}),
+        },
+        include: { slots: { orderBy: [{ examDate: 'asc' }, { startTime: 'asc' }, { sessionCode: 'asc' }], include: { courses: true } } },
+        orderBy: { updatedAt: 'desc' },
+      }),
+      prisma.examinationAttendance.findMany({
+        where: { organizationId, examinationListId },
+        orderBy: [{ markedAt: 'desc' }, { updatedAt: 'desc' }],
+      }),
+    ]);
+
+    const norm = (v: any) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const baseName = (v: any) => norm(v).replace(/\s+[a-z]$/i, '').trim();
+    const slotMaps = new Map<string, Map<string, any>>();
+    const putSlots = (key: string, slots: any[]) => {
+      if (!key) return;
+      if (!slotMaps.has(key)) slotMaps.set(key, new Map());
+      const map = slotMaps.get(key)!;
+      for (const slot of slots || []) {
+        const sk = sessionKey(slot.examDate, sessionCodeOf(slot));
+        if (!map.has(sk)) map.set(sk, slot);
+      }
+    };
+    for (const tt of timetables) {
+      putSlots(tt.classId, tt.slots || []);
+      putSlots(`name:${norm(tt.className)}`, tt.slots || []);
+      const b = baseName(tt.className);
+      if (b && b !== norm(tt.className)) putSlots(`base:${b}`, tt.slots || []);
+    }
+    // Make sure the list's own timetable is always represented.
+    if (list.examinationTimetable) {
+      putSlots(list.examinationTimetable.classId, list.examinationTimetable.slots || []);
+      putSlots(`name:${norm(list.examinationTimetable.className)}`, list.examinationTimetable.slots || []);
+    }
+    const fallbackSlots = list.examinationTimetable?.slots || [];
+    const slotsFor = (classId?: string | null, className?: string | null) => {
+      const n = norm(className);
+      const b = baseName(className);
+      return slotMaps.get(String(classId || '')) || slotMaps.get(`name:${n}`) || (b ? slotMaps.get(`base:${b}`) : undefined) || (b ? slotMaps.get(`name:${b}`) : undefined);
+    };
+
+    const classSlotMap = new Map<string, Map<string, any>>();
+    for (const c of list.classes) {
+      const map = slotsFor(c.classId, c.className);
+      classSlotMap.set(c.classId, map && map.size ? map : new Map());
+    }
+    for (const room of list.rooms) {
+      for (const a of room.allocations) {
+        if (!a.classId || classSlotMap.has(a.classId)) continue;
+        const map = slotsFor(a.classId, a.className);
+        classSlotMap.set(a.classId, map && map.size ? map : new Map());
+      }
+    }
+    const hasAnyClassSlots = [...classSlotMap.values()].some((m) => m.size > 0);
+
+    const courseLabel = (slot: any) => {
+      const names = (Array.isArray(slot?.courses) && slot.courses.length ? slot.courses : [])
+        .map((c: any) => String(c?.courseName || '').trim())
+        .filter(Boolean);
+      return [...new Set(names)].join(' & ') || slot?.courseName || null;
+    };
+
+    const columnMap = new Map<string, any>();
+    for (const map of classSlotMap.values()) {
+      for (const [key, slot] of map.entries()) {
+        if (!columnMap.has(key)) columnMap.set(key, {
+          key,
+          date: toDateKey(slot.examDate),
+          session: slot.session,
+          sessionCode: sessionCodeOf(slot),
+          sessionName: sessionNameOf(slot),
+          startTime: slot.startTime || '',
+          endTime: slot.endTime || '',
+          courseName: courseLabel(slot),
+        });
+      }
+    }
+    if (!columnMap.size) {
+      for (const slot of fallbackSlots) {
+        const key = sessionKey(slot.examDate, sessionCodeOf(slot));
+        if (!columnMap.has(key)) columnMap.set(key, {
+          key,
+          date: toDateKey(slot.examDate),
+          session: slot.session,
+          sessionCode: sessionCodeOf(slot),
+          sessionName: sessionNameOf(slot),
+          startTime: slot.startTime || '',
+          endTime: slot.endTime || '',
+          courseName: courseLabel(slot),
+        });
+      }
+    }
+    const columns = [...columnMap.values()].sort((a, b) => a.date.localeCompare(b.date) || String(a.startTime).localeCompare(String(b.startTime)) || a.sessionCode.localeCompare(b.sessionCode));
+
+    const attendanceByKey = new Map<string, any>();
+    for (const rec of attendance) {
+      attendanceByKey.set(`${rec.studentId}|${toDateKey(rec.examDate)}|${rec.sessionCode}`, rec);
+    }
+
+    // Register: every allocated student, one cell per timetable date/session.
+    const students: any[] = [];
+    for (const room of list.rooms) {
+      for (const a of room.allocations) {
+        const map = classSlotMap.get(a.classId) || (hasAnyClassSlots ? new Map() : null);
+        const cells: Record<string, any> = {};
+        let present = 0; let absent = 0; let excused = 0; let late = 0; let checked = 0; let expected = 0;
+        for (const column of columns) {
+          const isExpected = map ? map.has(column.key) : !hasAnyClassSlots;
+          if (!isExpected) {
+            cells[column.key] = { status: null, expected: false, label: '—' };
+            continue;
+          }
+          expected += 1;
+          const rec = attendanceByKey.get(`${a.studentId}|${column.date}|${column.sessionCode}`) || null;
+          const status = rec?.status || 'NOT_CHECKED';
+          if (rec) checked += 1;
+          if (status === 'PRESENT') present += 1;
+          else if (status === 'ABSENT') absent += 1;
+          else if (status === 'EXCUSED') excused += 1;
+          else if (status === 'LATE') late += 1;
+          cells[column.key] = {
+            status,
+            expected: true,
+            label: status === 'NOT_CHECKED' ? 'Not Checked' : status.charAt(0) + status.slice(1).toLowerCase(),
+            markedAt: rec?.markedAt || null,
+            markedByName: rec?.markedByName || null,
+            notes: rec?.notes || null,
+          };
+        }
+        students.push({
+          id: a.id,
+          studentId: a.studentId,
+          studentCode: a.studentCode || null,
+          studentName: a.studentName,
+          classId: a.classId,
+          className: a.className,
+          roomId: room.id,
+          roomName: room.roomName,
+          roomNumber: room.roomNumber || null,
+          cells,
+          summary: {
+            expected,
+            checked,
+            notChecked: Math.max(0, expected - checked),
+            present,
+            absent,
+            late,
+            excused,
+            attendanceRate: expected ? Math.round((checked / expected) * 100) : 0,
+          },
+        });
+      }
+    }
+    students.sort((a, b) => a.roomName.localeCompare(b.roomName) || a.className.localeCompare(b.className) || a.studentName.localeCompare(b.studentName));
+
+    // Monitoring: room + session expected counts and completion state.
+    const now = kigaliNowParts(new Date());
+    const monitorRows: any[] = [];
+    for (const room of list.rooms) {
+      const classSlotKeys = new Set<string>();
+      for (const a of room.allocations) {
+        const map = classSlotMap.get(a.classId);
+        if (map) for (const key of map.keys()) classSlotKeys.add(key);
+      }
+      const keys = hasAnyClassSlots ? [...classSlotKeys] : columns.map((c) => c.key);
+      for (const key of keys) {
+        const column = columnMap.get(key);
+        if (!column) continue;
+        const expectedStudents = room.allocations.filter((a) => {
+          const map = classSlotMap.get(a.classId);
+          return map ? map.has(key) : !hasAnyClassSlots;
+        });
+        if (!expectedStudents.length) continue;
+        const expectedByStudent = new Map(expectedStudents.map((a) => [a.studentId, a]));
+        const roomRecords = attendance.filter((r) => r.roomId === room.id && toDateKey(r.examDate) === column.date && r.sessionCode === column.sessionCode && expectedByStudent.has(r.studentId));
+        const present = roomRecords.filter((r) => r.status === 'PRESENT' || r.status === 'LATE').length;
+        const absent = roomRecords.filter((r) => r.status === 'ABSENT').length;
+        const excused = roomRecords.filter((r) => r.status === 'EXCUSED').length;
+        const checked = roomRecords.length;
+        const expected = expectedStudents.length;
+        const [eh, em] = String(column.endTime || '23:59').split(':').map(Number);
+        const ended = now.dateKey > column.date || (now.dateKey === column.date && now.minutes > (eh || 0) * 60 + (em || 0));
+        const status = checked === 0 ? (ended ? 'NOT_DONE' : 'NOT_STARTED') : checked >= expected ? 'COMPLETED' : 'IN_PROGRESS';
+        monitorRows.push({
+          key: `${room.id}|${key}`,
+          date: column.date,
+          session: column.session,
+          sessionCode: column.sessionCode,
+          sessionName: column.sessionName,
+          startTime: column.startTime,
+          endTime: column.endTime,
+          courseName: column.courseName,
+          roomId: room.id,
+          roomName: room.roomName,
+          roomNumber: room.roomNumber || null,
+          classNames: [...new Set(expectedStudents.map((a) => a.className))].sort(),
+          expected,
+          present,
+          absent,
+          excused,
+          notChecked: Math.max(0, expected - checked),
+          completion: expected ? Math.round((checked / expected) * 100) : 0,
+          status,
+        });
+      }
+    }
+    monitorRows.sort((a, b) => a.date.localeCompare(b.date) || String(a.startTime).localeCompare(String(b.startTime)) || a.roomName.localeCompare(b.roomName));
+
+    const applyFilters = (row: any) => {
+      if (query.date && row.date !== toDateKey(String(query.date))) return false;
+      if (query.sessionCode && row.sessionCode !== String(query.sessionCode)) return false;
+      if (query.roomId && row.roomId !== String(query.roomId)) return false;
+      if (query.classId && !row.classNames?.some((name: string) => name === query.classId || norm(name) === norm(query.classId))) return false;
+      return true;
+    };
+    const filteredMonitor = monitorRows.filter(applyFilters);
+    const summary = filteredMonitor.reduce((acc, r) => {
+      acc.expected += r.expected; acc.present += r.present; acc.absent += r.absent; acc.excused += r.excused; acc.notChecked += r.notChecked;
+      return acc;
+    }, { expected: 0, present: 0, absent: 0, excused: 0, notChecked: 0 });
+    const completion = summary.expected ? Math.round(((summary.expected - summary.notChecked) / summary.expected) * 100) : 0;
+
+    const statusCounts = { notStarted: 0, inProgress: 0, completed: 0, notDone: 0 };
+    for (const r of filteredMonitor) {
+      if (r.status === 'NOT_STARTED') statusCounts.notStarted += 1;
+      else if (r.status === 'IN_PROGRESS') statusCounts.inProgress += 1;
+      else if (r.status === 'COMPLETED') statusCounts.completed += 1;
+      else statusCounts.notDone += 1;
+    }
+
+    const recentCheckIns = attendance
+      .filter((r) => r.markedAt)
+      .slice(0, 50)
+      .map((r) => {
+        const room = list.rooms.find((x) => x.id === r.roomId);
+        return {
+          id: r.id,
+          studentId: r.studentId,
+          studentName: r.studentName,
+          studentCode: r.studentCode,
+          className: r.className,
+          roomId: r.roomId,
+          roomName: room?.roomName || '',
+          roomNumber: room?.roomNumber || null,
+          examDate: toDateKey(r.examDate),
+          sessionCode: r.sessionCode,
+          sessionName: r.sessionName,
+          status: r.status,
+          markedAt: r.markedAt,
+          markedByName: r.markedByName,
+        };
+      });
+
+    const roomOptions = list.rooms.map((r) => ({ id: r.id, roomName: r.roomName, roomNumber: r.roomNumber }));
+    const classNames = [...new Set([
+      ...list.classes.map((c) => c.className),
+      ...list.rooms.flatMap((r) => r.allocations.map((a) => a.className)),
+    ].filter(Boolean))].sort();
+
+    return {
+      list: {
+        id: list.id,
+        listCode: list.listCode,
+        examinationCode: list.examinationCode || list.examinationTimetable?.examinationCode || null,
+        examinationName: list.examinationName || list.examinationType?.name || list.name || 'Examination',
+        examinationTypeName: list.examinationType?.name || null,
+        academicYear: list.academicYear,
+        term: list.term,
+        status: list.status,
+        startDate: list.startDate ? toDateKey(list.startDate) : null,
+        endDate: list.endDate ? toDateKey(list.endDate) : null,
+      },
+      columns,
+      monitoring: { rows: filteredMonitor, allRows: monitorRows, summary: { ...summary, completion, totalRooms: new Set(filteredMonitor.map((r) => r.roomId)).size, statusCounts } },
+      register: {
+        students,
+        columns,
+        totalStudents: students.length,
+        summary: students.reduce((acc, s) => {
+          acc.expected += s.summary.expected; acc.checked += s.summary.checked; acc.notChecked += s.summary.notChecked;
+          acc.present += s.summary.present; acc.absent += s.summary.absent; acc.excused += s.summary.excused; acc.late += s.summary.late;
+          return acc;
+        }, { expected: 0, checked: 0, notChecked: 0, present: 0, absent: 0, excused: 0, late: 0 }),
+        statusCounts,
+      },
+      recentCheckIns,
+      filters: {
+        dates: [...new Set(columns.map((c) => c.date))].sort(),
+        sessions: [...new Map(columns.map((c) => [c.sessionCode, { code: c.sessionCode, name: c.sessionName, startTime: c.startTime, endTime: c.endTime }])).values()],
+        rooms: roomOptions,
+        classes: classNames,
+      },
+    };
+  }
+
   async dashboard(organizationId: string, examinationListId: string) {
     const ctx = await this.context(organizationId, { examinationListId });
     if (!ctx.selected) throw new AppError(404, 'Examination list not found');
@@ -1023,6 +1610,7 @@ export class ExaminationInvigilatorService {
       records: Array<{ studentId: string; status: 'PRESENT'|'ABSENT'|'LATE'|'EXCUSED'; notes?: string }>;
       manualAttendance?: boolean;
       reason?: string;
+      recordedAt?: string;
     },
   ) {
     const { examinationListId, roomId, examDate, session: requestedSession, sessionCode: requestedSessionCode, records } = body || ({} as any);
@@ -1066,6 +1654,10 @@ export class ExaminationInvigilatorService {
       : [];
     const previousByStudent = new Map(previousRows.map((r: any) => [r.studentId, r]));
     const nowDate = new Date();
+    // Offline submissions are replayed later; keep the original recording time
+    // (Kigali-safe ISO string) so the register reflects when attendance was taken.
+    const requestedRecordedAt = body?.recordedAt ? new Date(body.recordedAt) : null;
+    const markedAt = requestedRecordedAt && !Number.isNaN(requestedRecordedAt.getTime()) ? requestedRecordedAt : nowDate;
     const ops = [] as any[];
     const auditRows = [] as any[];
 
@@ -1076,8 +1668,8 @@ export class ExaminationInvigilatorService {
       const previous = previousByStudent.get(rec.studentId);
       ops.push(prisma.examinationAttendance.upsert({
         where: { examinationListId_roomId_examDate_sessionCode_studentId: { examinationListId, roomId, examDate: atNoonUtc(dateKey), sessionCode, studentId: rec.studentId } },
-        update: { status: status as any, sessionName, notes: rec.notes || null, markedByUserId: actor?.id || null, markedByName: actor?.name || null, markedAt: nowDate },
-        create: { organizationId, examinationListId, roomId, studentId: rec.studentId, studentCode: alloc?.studentCode || null, studentName: alloc?.studentName || 'Student', classId: alloc?.classId || null, className: alloc?.className || null, examDate: atNoonUtc(dateKey), session, sessionCode, sessionName, status: status as any, markedByUserId: actor?.id || null, markedByName: actor?.name || null, markedAt: nowDate, notes: rec.notes || null },
+        update: { status: status as any, sessionName, notes: rec.notes || null, markedByUserId: actor?.id || null, markedByName: actor?.name || null, markedAt },
+        create: { organizationId, examinationListId, roomId, studentId: rec.studentId, studentCode: alloc?.studentCode || null, studentName: alloc?.studentName || 'Student', classId: alloc?.classId || null, className: alloc?.className || null, examDate: atNoonUtc(dateKey), session, sessionCode, sessionName, status: status as any, markedByUserId: actor?.id || null, markedByName: actor?.name || null, markedAt, notes: rec.notes || null },
       }));
 
       const changed = !previous || previous.status !== status;

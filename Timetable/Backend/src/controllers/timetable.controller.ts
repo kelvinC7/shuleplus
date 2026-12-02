@@ -41,6 +41,7 @@ const courseConfigBodySchema = z.object({
   customWindowEnd: z.string().nullable().optional(),
   schedulingRules: z.any().optional(),
   isCore: z.boolean().optional(),
+  category: z.string().max(120).nullable().optional(),
   defaultCourseMarks: z.number().min(1).max(1000).nullable().optional(),
 });
 

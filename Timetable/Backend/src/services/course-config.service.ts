@@ -1,7 +1,7 @@
 import { TimePreference, Prisma, AssignmentStatus } from '../generated/prisma';
 import { prisma } from '../config/database';
 import { AppError } from '../middleware/error.middleware';
-import { syncCourseDefaultMarksToAcademic } from '../clients/academic-sync.client';
+import { syncCourseDefaultMarksToAcademic, syncSubjectCategoryToAcademic } from '../clients/academic-sync.client';
 import {
   assertUniqueCourseCode,
   generateUniqueCourseCode,
@@ -22,6 +22,7 @@ type CourseUpsertFields = {
   customWindowEnd?: string | null;
   schedulingRules?: Prisma.InputJsonValue;
   isCore?: boolean;
+  category?: string | null;
   defaultCourseMarks?: number | null;
 };
 
@@ -66,6 +67,10 @@ function pickCourseFields(raw: Record<string, unknown>): CourseUpsertFields {
   }
   const isCore = asBoolean(raw.isCore);
   if (isCore !== undefined) fields.isCore = isCore;
+  if (raw.category !== undefined) {
+    const category = raw.category == null ? null : String(raw.category).replace(/\s+/g, ' ').trim();
+    fields.category = category ? category.slice(0, 120) : null;
+  }
   if (raw.defaultCourseMarks === null) fields.defaultCourseMarks = null;
   else {
     const dcm = asFiniteNumber(raw.defaultCourseMarks);
@@ -183,6 +188,7 @@ export class CourseConfigService {
       ...(fields.customWindowEnd !== undefined ? { customWindowEnd: fields.customWindowEnd } : {}),
       ...(fields.schedulingRules !== undefined ? { schedulingRules: fields.schedulingRules } : {}),
       ...(fields.isCore !== undefined ? { isCore: fields.isCore } : {}),
+      ...(fields.category !== undefined ? { category: fields.category } : {}),
       ...(fields.color !== undefined ? { color: fields.color } : {}),
       ...(fields.defaultCourseMarks !== undefined ? { defaultCourseMarks: fields.defaultCourseMarks } : {}),
     };
@@ -197,6 +203,9 @@ export class CourseConfigService {
     const row = await prisma.timetableCourseConfig.create({ data: payload });
     if (fields.defaultCourseMarks !== undefined) {
       await propagateDefaultMarksForSubject(organizationId, subjectName, fields.defaultCourseMarks);
+    }
+    if (fields.category !== undefined) {
+      void syncSubjectCategoryToAcademic(organizationId, { subjectName, category: fields.category });
     }
     return row;
   }
@@ -228,6 +237,9 @@ export class CourseConfigService {
       if (nextName !== existing.subjectName) {
         await propagateDefaultMarksForSubject(organizationId, existing.subjectName, fields.defaultCourseMarks);
       }
+    }
+    if (fields.category !== undefined) {
+      void syncSubjectCategoryToAcademic(organizationId, { subjectName: nextName, category: fields.category });
     }
     return row;
   }

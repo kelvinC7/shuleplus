@@ -19,6 +19,7 @@ export function courseConfigWritePayload(
     customWindowEnd: course.customWindowEnd ?? null,
     schedulingRules: course.schedulingRules ?? {},
     isCore: course.isCore !== false,
+    category: course.category?.trim() ? course.category.trim() : null,
     defaultCourseMarks:
       course.defaultCourseMarks != null && Number.isFinite(Number(course.defaultCourseMarks))
         ? Number(course.defaultCourseMarks)

@@ -437,6 +437,7 @@ export const internalSmartController = {
         data: rows.map((c) => ({
           subjectName: c.subjectName,
           isCore: c.isCore !== false,
+          category: c.category ?? null,
         })),
       });
     } catch (e) {
@@ -456,6 +457,7 @@ export const internalSmartController = {
           subjectName: c.subjectName,
           courseCode: c.courseCode,
           isCore: c.isCore !== false,
+          category: c.category ?? null,
           periodsPerWeek: c.periodsPerWeek,
           priority: c.priority,
           color: c.color,

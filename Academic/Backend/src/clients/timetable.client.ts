@@ -9,6 +9,7 @@ export type TimetableClassCourse = {
   teacherName: string;
   room: string | null;
   isCore?: boolean;
+  category?: string | null;
 };
 
 export type TimetableCourseCatalogRow = {
@@ -16,6 +17,7 @@ export type TimetableCourseCatalogRow = {
   subjectName: string;
   courseCode: string | null;
   isCore: boolean;
+  category?: string | null;
   periodsPerWeek: number;
   priority: number;
   color: string | null;
