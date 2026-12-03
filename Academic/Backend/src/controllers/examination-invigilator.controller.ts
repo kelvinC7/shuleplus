@@ -12,6 +12,7 @@ export class ExaminationInvigilatorController {
       const data = await examinationInvigilatorService.context(org(req), {
         examinationListId: typeof req.query.examinationListId === 'string' ? req.query.examinationListId : undefined,
         examinationTypeId: typeof req.query.examinationTypeId === 'string' ? req.query.examinationTypeId : undefined,
+        includeTeachers: String(req.query.includeTeachers || '') !== 'false',
       });
       res.json({ success: true, data });
     } catch (e) { next(e); }
@@ -28,7 +29,54 @@ export class ExaminationInvigilatorController {
 
   async generate(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
-      const data = await examinationInvigilatorService.generate(org(req), req.body);
+      const user = (req as any).user;
+      const actor = {
+        id: user?.id || user?.userId || user?.sub,
+        name: user?.name || user?.email || 'Administrator',
+      };
+      const data = await examinationInvigilatorService.generate(org(req), { ...req.body, performedBy: actor });
+      res.json({ success: true, data });
+    } catch (e) { next(e); }
+  }
+
+  async regenerationContext(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const examinationListIds = typeof req.query.examinationListIds === 'string'
+        ? req.query.examinationListIds.split(',').map((s) => s.trim()).filter(Boolean)
+        : Array.isArray(req.query.examinationListIds) ? (req.query.examinationListIds as string[]) : undefined;
+      const selectedTeacherIds = typeof req.query.selectedTeacherIds === 'string'
+        ? req.query.selectedTeacherIds.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      let manualRoomCounts: Record<string, number> | undefined;
+      if (typeof req.query.manualRoomCounts === 'string' && req.query.manualRoomCounts) {
+        try {
+          const parsed = JSON.parse(req.query.manualRoomCounts);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+          manualRoomCounts = parsed;
+        } catch {
+          throw Object.assign(new Error('manualRoomCounts must be a JSON object'), { statusCode: 400 });
+        }
+      }
+      const data = await examinationInvigilatorService.regenerationContext(org(req), {
+        examinationTypeId: typeof req.query.examinationTypeId === 'string' ? req.query.examinationTypeId : undefined,
+        examinationListIds,
+        includeAllTeachers: String(req.query.includeAllTeachers || '') === 'true',
+        selectedTeacherIds,
+        defaultPerRoom: Number(req.query.defaultPerRoom || 1),
+        mode: req.query.mode === 'MANUAL' ? 'MANUAL' : 'AUTO',
+        manualRoomCounts,
+        ignoreOtherListBookings: String(req.query.ignoreOtherListBookings || '') === 'true',
+      });
+      res.json({ success: true, data });
+    } catch (e) { next(e); }
+  }
+
+  async regenerationHistory(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const data = await examinationInvigilatorService.regenerationHistory(org(req), {
+        examinationTypeId: typeof req.query.examinationTypeId === 'string' ? req.query.examinationTypeId : undefined,
+        examinationListId: typeof req.query.examinationListId === 'string' ? req.query.examinationListId : undefined,
+      });
       res.json({ success: true, data });
     } catch (e) { next(e); }
   }

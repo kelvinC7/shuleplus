@@ -1,5 +1,5 @@
 // @ts-nocheck - MUI9 Stack/TextField overload typing; runtime-correct
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -14,10 +14,12 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   FormControl,
   FormControlLabel,
   IconButton,
   InputLabel,
+  Menu,
   MenuItem,
   Paper,
   Radio,
@@ -36,9 +38,12 @@ import {
   TableRow,
   Tabs,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import AutorenewOutlinedIcon from '@mui/icons-material/AutorenewOutlined';
+import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
+import MoreVertOutlinedIcon from '@mui/icons-material/MoreVertOutlined';
 import PrintOutlinedIcon from '@mui/icons-material/PrintOutlined';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
@@ -59,21 +64,26 @@ import {
   addExaminationInvigilatorAssignment,
   deleteExaminationInvigilatorAssignment,
   clearExaminationInvigilatorAssignments,
+  getInvigilatorRegenerationContext,
+  getInvigilatorRegenerationHistory,
   type ExaminationInvigilatorAssignment,
   type ExaminationInvigilatorTeacher,
+  type InvigilatorRegenerationContext,
+  type InvigilatorRegenerationLog,
+  type InvigilatorStaffingPreview,
 } from '@/services/api';
 
 const NAVY = '#000435';
-const steps = ['Select Examination', 'Select Teachers', 'Configure Assignment', 'Review & Generate'];
+const baseWizardSteps = ['Select Examination', 'Select Teachers', 'Configure Assignment', 'Review & Generate'];
 
 function StatCard({ label, value, icon, tone }: { label: string; value: number | string; icon: React.ReactNode; tone: string }) {
   return (
-    <Paper elevation={0} sx={{ p: 2, border: '1px solid #e2e8f0', borderRadius: 3, bgcolor: '#fff', minWidth: 170, flex: 1 }}>
-      <Stack direction="row" spacing={1.25} alignItems="center">
-        <Box sx={{ width: 38, height: 38, borderRadius: 2, bgcolor: `${tone}18`, color: tone, display: 'grid', placeItems: 'center' }}>{icon}</Box>
-        <Box>
-          <Typography sx={{ fontSize: '1.25rem', fontWeight: 800, color: NAVY, lineHeight: 1.1 }}>{value}</Typography>
-          <Typography sx={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>{label}</Typography>
+    <Paper elevation={0} sx={{ p: { xs: 1.4, sm: 1.6 }, border: '1px solid #e6eaf2', borderRadius: 2.5, bgcolor: '#fff', minWidth: 0, transition: 'transform .16s ease, box-shadow .16s ease', '&:hover': { transform: 'translateY(-2px)', boxShadow: '0 10px 24px rgba(15,23,42,0.07)' } }}>
+      <Stack direction="row" spacing={1.1} alignItems="center" sx={{ minWidth: 0 }}>
+        <Box sx={{ width: 34, height: 34, borderRadius: 1.8, bgcolor: `${tone}16`, color: tone, display: 'grid', placeItems: 'center', flexShrink: 0, '& svg': { fontSize: 19 } }}>{icon}</Box>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography sx={{ fontSize: { xs: '1.05rem', sm: '1.18rem' }, fontWeight: 800, color: NAVY, lineHeight: 1.1 }} noWrap>{value}</Typography>
+          <Typography sx={{ fontSize: '0.63rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', lineHeight: 1.25 }} noWrap>{label}</Typography>
         </Box>
       </Stack>
     </Paper>
@@ -114,6 +124,14 @@ function downloadCsv(filename: string, rows: string[][]) {
   URL.revokeObjectURL(url);
 }
 
+function roomStatusMeta(status: string) {
+  if (status === 'COVERED') return { label: 'Covered', color: 'success' as const, severity: 'success' as const };
+  if (status === 'PARTIAL') return { label: 'Partially covered', color: 'warning' as const, severity: 'warning' as const };
+  if (status === 'MISSING') return { label: 'Missing invigilators', color: 'error' as const, severity: 'error' as const };
+  if (status === 'COMPLETED') return { label: 'Completed', color: 'default' as const, severity: 'info' as const };
+  return { label: 'No exam slots', color: 'default' as const, severity: 'info' as const };
+}
+
 function printHtml(title: string, bodyHtml: string) {
   const w = window.open('', '_blank');
   if (!w) return;
@@ -128,6 +146,45 @@ function printHtml(title: string, bodyHtml: string) {
   </style></head><body>${bodyHtml}</body></html>`);
   w.document.close(); w.focus();
   setTimeout(() => w.print(), 300);
+}
+
+function StaffingPreviewAlert({ loading, error, preview, onRetry }: {
+  loading: boolean;
+  error: string;
+  preview: InvigilatorStaffingPreview | null;
+  onRetry: () => void;
+}) {
+  if (loading) {
+    return <Alert severity="info" icon={<CircularProgress size={16} />} sx={{ borderRadius: 2 }}>Checking timetable demand and teacher bookings...</Alert>;
+  }
+  if (error) {
+    return (
+      <Alert severity="error" action={<Button color="inherit" size="small" onClick={onRetry}>Retry</Button>} sx={{ borderRadius: 2 }}>
+        Could not verify teacher availability: {error}
+      </Alert>
+    );
+  }
+  if (!preview) return null;
+  if (!preview.peakRequired) {
+    return <Alert severity="info" sx={{ borderRadius: 2 }}>No upcoming exam room sessions were found in this scope. Check the examination timetable before generating.</Alert>;
+  }
+
+  const limiting = preview.limitingWindow;
+  if (preview.peakShortfall > 0) {
+    return (
+      <Alert severity="warning" sx={{ borderRadius: 2 }}>
+        <b>Not enough free invigilators.</b> At {limiting?.date} {limiting?.time}, {limiting?.required} are needed but only {limiting?.available} of your {preview.selectedTeachers} selected teachers are free ({limiting?.busy} already booked). Short by {preview.peakShortfall}.
+        {limiting?.rooms?.length ? <Box sx={{ mt: 0.5 }}>Affected rooms may include: {limiting.rooms.slice(0, 6).join(', ')}{limiting.rooms.length > 6 ? ` +${limiting.rooms.length - 6} more` : ''}.</Box> : null}
+      </Alert>
+    );
+  }
+
+  return (
+    <Alert severity="success" sx={{ borderRadius: 2 }}>
+      <b>Staffing capacity looks sufficient.</b> Peak demand is {preview.peakRequired}; {limiting?.available ?? preview.selectedTeachers} selected teachers are free at the busiest window
+      {limiting?.busy ? ` (${limiting.busy} already booked elsewhere)` : ''}.
+    </Alert>
+  );
 }
 
 export default function ExaminationInvigilatorsPage() {
@@ -164,6 +221,25 @@ export default function ExaminationInvigilatorsPage() {
   const [manualCounts, setManualCounts] = useState<Record<string, number>>({}); // roomId -> count
   const [generating, setGenerating] = useState(false);
   const [unassigned, setUnassigned] = useState<Array<{ roomName: string; date: string; session: string; sessionCode?: string; needed: number; assigned: number }>>([]);
+  const [regenMode, setRegenMode] = useState(false);
+  const [regenIncludeAll, setRegenIncludeAll] = useState(false);
+  const [regenContext, setRegenContext] = useState<InvigilatorRegenerationContext | null>(null);
+  const [regenLoading, setRegenLoading] = useState(false);
+  const regenContextRequest = useRef(0);
+  const [regenHistory, setRegenHistory] = useState<InvigilatorRegenerationLog[]>([]);
+  const [regenHistoryLoading, setRegenHistoryLoading] = useState(false);
+  const [regenConfirmOpen, setRegenConfirmOpen] = useState(false);
+  const [regenHistoryOpen, setRegenHistoryOpen] = useState(false);
+  const [staffingPreview, setStaffingPreview] = useState<InvigilatorStaffingPreview | null>(null);
+  const [staffingPreviewKey, setStaffingPreviewKey] = useState('');
+  const [staffingPreviewError, setStaffingPreviewError] = useState('');
+  const [staffingPreviewErrorKey, setStaffingPreviewErrorKey] = useState('');
+  const [staffingPreviewRetry, setStaffingPreviewRetry] = useState(0);
+  const [actionsAnchor, setActionsAnchor] = useState<null | HTMLElement>(null);
+  const listsForSelectedType = useMemo(
+    () => selectedExamTypeId ? lists.filter((list) => list.examinationTypeId === selectedExamTypeId) : lists,
+    [lists, selectedExamTypeId],
+  );
 
   const [editOpen, setEditOpen] = useState(false);
   const [editAssignment, setEditAssignment] = useState<ExaminationInvigilatorAssignment | null>(null);
@@ -185,6 +261,24 @@ export default function ExaminationInvigilatorsPage() {
   const [availableInvigilators, setAvailableInvigilators] = useState<Array<{ id: string; name: string; email?: string | null }>>([]);
   const [addInvigTeacherId, setAddInvigTeacherId] = useState('');
   const [addInvigLoading, setAddInvigLoading] = useState(false);
+  const staffingRequestKey = JSON.stringify([
+    wizardStep,
+    wizardTypeId,
+    wizardListIds,
+    pickedTeacherIds,
+    defaultPerRoom,
+    mode,
+    mode === 'MANUAL' ? manualCounts : null,
+    staffingPreviewRetry,
+  ]);
+  const staffingPreviewCurrent = staffingPreviewKey === staffingRequestKey ? staffingPreview : null;
+  const staffingErrorCurrent = staffingPreviewErrorKey === staffingRequestKey ? staffingPreviewError : '';
+  const staffingPreviewPending = wizardOpen
+    && wizardStep >= 2
+    && wizardListIds.length > 0
+    && pickedTeacherIds.length > 0
+    && !staffingPreviewCurrent
+    && !staffingErrorCurrent;
 
   async function load(examListId?: string, examTypeId?: string) {
     setLoading(true);
@@ -214,11 +308,12 @@ export default function ExaminationInvigilatorsPage() {
 
   const stats = useMemo(() => {
     if (!selected) return null;
-    const daySet = new Set((selected.sessions || []).map((s: any) => toDateKey(s.examDate)));
-    const roomSessionKeys = new Set<string>();
-    for (const s of selected.sessions || []) for (const r of selected.rooms || []) roomSessionKeys.add(`${toDateKey(s.examDate)}|${sessionCodeOf(s)}|${r.id}`);
-    const assignedKeys = new Set(assignments.map((a) => `${toDateKey(a.examDate)}|${sessionCodeOf(a)}|${a.roomId}`));
-    const unassignedRooms = [...roomSessionKeys].filter((k) => !assignedKeys.has(k)).length;
+    const daySet = new Set((coverage || []).map((c: any) => c.examDate));
+    const activeCoverage = (coverage || []).filter((c: any) => !c.completed);
+    // Count only rooms that actually have an examination in that window. The
+    // previous rooms × sessions cross-product counted rooms with no exam as
+    // missing and inflated the unassigned statistic.
+    const unassignedRooms = activeCoverage.filter((c: any) => c.status !== 'COVERED').length;
     const teacherSet = new Set(assignments.map((a) => a.teacherUserId));
     return {
       totalExaminationDays: daySet.size,
@@ -227,7 +322,7 @@ export default function ExaminationInvigilatorsPage() {
       assignedInvigilators: teacherSet.size,
       unassignedRooms,
     };
-  }, [selected, assignments, teachers]);
+  }, [selected, assignments, teachers, coverage]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, { date: string; sessionCode: string; sessionName: string; startTime: string; items: ExaminationInvigilatorAssignment[] }>();
@@ -277,20 +372,35 @@ export default function ExaminationInvigilatorsPage() {
     const map = new Map<string, any>();
     const filteredCov = coverage.filter((c: any) => (!filterDate || c.examDate === filterDate) && (!filterSession || sessionCodeOf(c) === filterSession));
     for (const c of filteredCov) {
-      if (!map.has(c.roomId)) map.set(c.roomId, { roomId: c.roomId, roomName: c.roomName, roomNumber: c.roomNumber || '', classAssigned: new Set<string>(), classWithExamSlots: new Set<string>(), invigilators: new Set<string>(), totalSlots: 0, coveredSlots: 0, missingDates: new Set<string>(), details: [] });
+      if (!map.has(c.roomId)) map.set(c.roomId, { roomId: c.roomId, roomName: c.roomName, roomNumber: c.roomNumber || '', classAssigned: new Set<string>(), classWithExamSlots: new Set<string>(), invigilators: new Set<string>(), totalSlots: 0, coveredSlots: 0, completedSlots: 0, missingDates: new Set<string>(), details: [] });
       const r = map.get(c.roomId);
       (c.classNames || []).forEach((n: string) => { r.classAssigned.add(n); r.classWithExamSlots.add(n); });
       r.totalSlots += 1;
-      if (c.status === 'COVERED') r.coveredSlots += 1; else r.missingDates.add(`${c.examDate} ${sessionNameOf(c)}`);
+      if (c.completed) {
+        r.completedSlots += 1;
+      } else if (c.status === 'COVERED') {
+        r.coveredSlots += 1;
+      } else {
+        r.missingDates.add(`${c.examDate} ${sessionNameOf(c)}`);
+      }
       (c.invigilators || []).forEach((i: any) => r.invigilators.add(i.teacherName));
       r.details.push(c);
     }
     // also include rooms from selected.rooms that may have no coverage rows in filter
     for (const room of (selected?.rooms || [])) {
-      if (!map.has(room.id)) map.set(room.id, { roomId: room.id, roomName: room.roomName, roomNumber: room.roomNumber || '', classAssigned: new Set<string>(), classWithExamSlots: new Set<string>(), invigilators: new Set<string>(), totalSlots: 0, coveredSlots: 0, missingDates: new Set<string>(), details: [] });
+      if (!map.has(room.id)) map.set(room.id, { roomId: room.id, roomName: room.roomName, roomNumber: room.roomNumber || '', classAssigned: new Set<string>(), classWithExamSlots: new Set<string>(), invigilators: new Set<string>(), totalSlots: 0, coveredSlots: 0, completedSlots: 0, missingDates: new Set<string>(), details: [] });
     }
     let rows = [...map.values()].map((r) => {
-      const status = r.totalSlots === 0 ? 'NO_EXAM_SLOTS' : r.coveredSlots === r.totalSlots ? 'COVERED' : r.coveredSlots === 0 ? 'MISSING' : 'PARTIAL';
+      const activeSlots = r.totalSlots - r.completedSlots;
+      const status = r.totalSlots === 0
+        ? 'NO_EXAM_SLOTS'
+        : activeSlots === 0
+          ? 'COMPLETED'
+          : r.coveredSlots >= activeSlots
+            ? 'COVERED'
+            : r.coveredSlots === 0
+              ? 'MISSING'
+              : 'PARTIAL';
       return {
         ...r,
         classAssigned: [...r.classAssigned].sort(),
@@ -309,7 +419,7 @@ export default function ExaminationInvigilatorsPage() {
   async function loadWizardLists(typeId: string) {
     setWizardListsLoading(true);
     try {
-      const ctx = await getExaminationInvigilatorsContext({ examinationTypeId: typeId || undefined });
+      const ctx = await getExaminationInvigilatorsContext({ examinationTypeId: typeId || undefined, includeTeachers: false });
       setWizardLists(ctx.lists || []);
     } catch {
       setWizardLists([]);
@@ -321,7 +431,7 @@ export default function ExaminationInvigilatorsPage() {
   async function loadWizardRooms(listId: string) {
     if (!listId) { setWizardRooms([]); return; }
     try {
-      const ctx = await getExaminationInvigilatorsContext({ examinationListId: listId });
+      const ctx = await getExaminationInvigilatorsContext({ examinationListId: listId, includeTeachers: false });
       setWizardRooms(ctx.selected?.rooms || (ctx.lists || []).find((l: any) => l.id === listId)?.rooms || []);
     } catch {
       setWizardRooms([]);
@@ -338,7 +448,75 @@ export default function ExaminationInvigilatorsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizardOpen, wizardListIds]);
 
-  async function openWizard() {
+  useEffect(() => {
+    if (!wizardOpen || !regenMode || wizardStep < 1 || !wizardListIds.length) return;
+    void loadRegenContext(wizardTypeId, wizardListIds, regenIncludeAll);
+    return () => { regenContextRequest.current += 1; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wizardOpen, regenMode, wizardStep, wizardTypeId, wizardListIds.join(','), regenIncludeAll]);
+
+  useEffect(() => {
+    if (!wizardOpen || wizardStep < 2 || !wizardListIds.length || !pickedTeacherIds.length) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const ctx = await getInvigilatorRegenerationContext({
+          examinationTypeId: wizardTypeId || undefined,
+          examinationListIds: wizardListIds,
+          includeAllTeachers: regenMode && regenIncludeAll,
+          selectedTeacherIds: pickedTeacherIds,
+          defaultPerRoom,
+          mode,
+          manualRoomCounts: mode === 'MANUAL' ? manualCounts : undefined,
+          ignoreOtherListBookings: regenMode,
+        });
+        if (!cancelled) {
+          setStaffingPreview(ctx.stats.staffing || null);
+          setStaffingPreviewKey(staffingRequestKey);
+        }
+      } catch (error: unknown) {
+        if (!cancelled) {
+          setStaffingPreviewError(error instanceof Error ? error.message : 'Availability check failed');
+          setStaffingPreviewErrorKey(staffingRequestKey);
+        }
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [wizardOpen, wizardStep, wizardTypeId, wizardListIds, pickedTeacherIds, defaultPerRoom, mode, manualCounts, staffingPreviewRetry, staffingRequestKey]);
+
+  async function loadRegenContext(typeId: string, listIds: string[], includeAll: boolean) {
+    if (!listIds.length) { setRegenContext(null); setPickedTeacherIds([]); return; }
+    const requestId = ++regenContextRequest.current;
+    setRegenLoading(true);
+    setRegenContext(null);
+    setPickedTeacherIds([]);
+    try {
+      const ctx = await getInvigilatorRegenerationContext({ examinationTypeId: typeId || undefined, examinationListIds: listIds.length ? listIds : undefined, includeAllTeachers: includeAll });
+      if (requestId === regenContextRequest.current) {
+        setRegenContext(ctx);
+        const prev = new Set(ctx.previouslySelectedTeacherIds || []);
+        const base = includeAll ? ctx.teachers.map((t) => t.id) : ctx.teachers.filter((t) => prev.has(t.id)).map((t) => t.id);
+        setPickedTeacherIds(base);
+      }
+    } catch (e: any) {
+      if (requestId === regenContextRequest.current) {
+        setRegenContext(null);
+        setPickedTeacherIds([]);
+        toast.error(e?.response?.data?.message || e?.message || 'Failed to load regeneration context');
+      }
+    } finally {
+      if (requestId === regenContextRequest.current) setRegenLoading(false);
+    }
+  }
+
+  async function openWizard(regenerate = false) {
     setWizardOpen(true);
     setWizardStep(0);
     setMode('AUTO');
@@ -346,13 +524,36 @@ export default function ExaminationInvigilatorsPage() {
     setPickedTeacherIds([]);
     setTeacherSearch('');
     setUnassigned([]);
-    const initialType = selectedExamTypeId || '';
+    setStaffingPreview(null);
+    setStaffingPreviewKey('');
+    setStaffingPreviewError('');
+    setStaffingPreviewErrorKey('');
+    setStaffingPreviewRetry(0);
+    setRegenMode(regenerate);
+    setRegenIncludeAll(false);
+    setRegenContext(null);
+    setRegenLoading(false);
+    setRegenConfirmOpen(false);
+    const initialType = selectedExamTypeId || selected?.examinationTypeId || '';
+    const initialLists = selectedListId ? [selectedListId] : [];
     setWizardTypeId(initialType);
-    setWizardListIds(selectedListId ? [selectedListId] : []);
+    setWizardListIds(initialLists);
     const counts: Record<string, number> = {};
     for (const r of selected?.rooms || []) counts[r.id] = 1;
     setManualCounts(counts);
     await loadWizardLists(initialType);
+  }
+
+  async function openRegenerationHistory() {
+    setRegenHistoryOpen(true);
+    setRegenHistoryLoading(true);
+    try {
+      setRegenHistory(await getInvigilatorRegenerationHistory({ examinationTypeId: selectedExamTypeId || undefined, examinationListId: selectedListId || undefined }));
+    } catch {
+      setRegenHistory([]);
+    } finally {
+      setRegenHistoryLoading(false);
+    }
   }
 
   function toggleWizardList(id: string) {
@@ -375,13 +576,21 @@ export default function ExaminationInvigilatorsPage() {
 
   const wizardSingleListId = wizardListIds.length === 1 ? wizardListIds[0] : '';
   const wizardManualEnabled = wizardListIds.length === 1;
+  const steps = regenMode ? ['Select Examination', 'Select Teachers', 'Configure Assignment', 'Review & Regenerate'] : baseWizardSteps;
 
   const filteredTeachers = useMemo(() => {
     const q = teacherSearch.trim().toLowerCase();
-    const base = teachers.filter((t) => t.active !== false);
+    let base: any[] = [];
+    if (regenMode) {
+      base = regenContext
+        ? regenIncludeAll ? regenContext.teachers : regenContext.teachers.filter((t) => t.previouslySelected)
+        : [];
+    } else {
+      base = teachers.filter((t) => t.active !== false);
+    }
     if (!q) return base;
-    return base.filter((t) => `${t.name} ${t.email || ''} ${(t.roles || []).join(' ')}`.toLowerCase().includes(q));
-  }, [teachers, teacherSearch]);
+    return base.filter((t) => `${t.name} ${t.email || ''} ${((t as any).roles || []).join(' ')}`.toLowerCase().includes(q));
+  }, [teachers, teacherSearch, regenMode, regenContext, regenIncludeAll]);
 
   const canNext = useMemo(() => {
     if (wizardStep === 0) return wizardListIds.length > 0;
@@ -407,14 +616,33 @@ export default function ExaminationInvigilatorsPage() {
         defaultPerRoom,
         manual,
         replaceExisting: true,
+        ignoreOtherListBookings: regenMode,
       });
       setAssignments(res.assignments || []);
       setUnassigned(res.unassigned || []);
       setWizardOpen(false);
       const failures = res.failures || [];
-      toast.success(`Invigilator assignments generated (${res.created})${res.generatedLists ? ` across ${res.generatedLists} lists` : ''}`);
+      const skipped = res.skippedCompletedSessions || 0;
+      toast.success(`Invigilator assignments generated (${res.created})${res.generatedLists ? ` across ${res.generatedLists} lists` : ''}${skipped ? ` · ${skipped} completed session${skipped === 1 ? '' : 's'} preserved` : ''}`);
+      if (skipped && !res.created) {
+        toast.info('All selected sessions are already completed. Completed assignments were preserved.');
+      }
       if (failures.length) {
         toast.warning(`${failures.length} list${failures.length === 1 ? '' : 's'} could not be generated`, failures.slice(0, 3).map((f) => f.message).join('; '));
+      }
+      if (res.unassigned?.length) {
+        const samples = res.unassigned.slice(0, 4).map((u) => {
+          const availability = typeof u.available === 'number' ? ` · ${u.available} free, ${u.busy ?? 0} busy` : '';
+          return `${u.roomName} · ${u.date} ${u.session} (${u.assigned}/${u.needed}${availability})`;
+        }).join('; ');
+        toast.warning(`${res.unassigned.length} room session${res.unassigned.length === 1 ? '' : 's'} left unstaffed`, samples);
+      }
+      const shortfall = res.capacity?.shortfall || 0;
+      if (shortfall > 0 && !res.unassigned?.length) {
+        toast.warning(
+          'Not enough invigilators at peak demand',
+          `${res.capacity?.peakRooms || shortfall} invigilators are needed in the busiest session but only ${res.capacity?.availableTeachers ?? pickedTeacherIds.length} are selected. ${shortfall} room${shortfall === 1 ? '' : 's'} may stay unassigned — add more teachers or reduce invigilators per room.`,
+        );
       }
       const refreshListId = wizardListIds[0] || selectedListId;
       if (wizardListIds[0] && wizardListIds[0] !== selectedListId) setSelectedListId(wizardListIds[0]);
@@ -769,60 +997,105 @@ export default function ExaminationInvigilatorsPage() {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, border: '1px solid #e2e8f0', borderRadius: 3, background: 'linear-gradient(180deg, #ffffff 0%, #f8fafc 100%)' }}>
-        <Stack spacing={2}>
-          <Stack direction={{ xs: 'column', lg: 'row' }} justifyContent="space-between" spacing={2} alignItems={{ lg: 'flex-end' }}>
-            <Box>
-              <Typography sx={{ fontSize: { xs: '1.35rem', md: '1.6rem' }, fontWeight: 800, color: NAVY, letterSpacing: '-0.02em' }}>Examination Invigilators</Typography>
-              <Typography sx={{ fontSize: '0.9rem', color: '#64748b', mt: 0.5, maxWidth: 720 }}>
-                Generate and manage invigilators by exam type, timetable slot, room and session. Assignments follow actual timetable dates/times.
+      <Paper elevation={0} sx={{ border: '1px solid #e2e8f0', borderRadius: 3, overflow: 'hidden', background: 'linear-gradient(135deg, #ffffff 0%, #f5f7ff 100%)' }}>
+        <Box sx={{ px: { xs: 2, md: 2.5 }, py: { xs: 1.75, md: 2 }, display: 'flex', flexDirection: { xs: 'column', lg: 'row' }, gap: 1.75, alignItems: { lg: 'center' }, justifyContent: 'space-between' }}>
+          <Stack direction="row" spacing={1.4} alignItems="center" sx={{ minWidth: 0 }}>
+            <Box sx={{ width: 44, height: 44, borderRadius: 2.25, background: `linear-gradient(135deg, ${NAVY}, #233a8f)`, color: '#fff', display: 'grid', placeItems: 'center', flexShrink: 0, boxShadow: '0 8px 20px rgba(0,4,53,0.2)', '& svg': { fontSize: 24 } }}>
+              <GroupsOutlinedIcon />
+            </Box>
+            <Box sx={{ minWidth: 0 }}>
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                <Typography sx={{ fontSize: { xs: '1.2rem', md: '1.35rem' }, fontWeight: 800, color: NAVY, letterSpacing: '-0.02em', lineHeight: 1.15 }}>Examination Invigilators</Typography>
+                {selected ? (
+                  <Chip size="small" label={`${selected.list?.examinationCode || 'Exam'} / ${selected.list?.listCode || 'List'}`} sx={{ height: 22, fontSize: '0.68rem', fontWeight: 800, bgcolor: '#eef2ff', color: '#3730a3' }} />
+                ) : null}
+              </Stack>
+              <Typography sx={{ fontSize: { xs: '0.78rem', md: '0.84rem' }, color: '#64748b', mt: 0.35, maxWidth: 780 }}>
+                Plan supervision by exam type, room and session. Regeneration rotates teachers, avoids overlaps and preserves completed sessions.
               </Typography>
             </Box>
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ width: { xs: '100%', lg: 'auto' } }}>
-              <Button variant="contained" startIcon={<AutorenewOutlinedIcon />} onClick={openWizard}
-                sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, px: 2.5, py: 1, fontWeight: 700, boxShadow: '0 6px 18px rgba(0,4,53,0.18)', '&:hover': { bgcolor: '#0b1a4a' } }}>
-                {assignments.length > 0 ? 'Regenerate Invigilators' : 'Generate Invigilators'}
-              </Button>
-              <Button variant="outlined" startIcon={<DownloadOutlinedIcon />} disabled={!selected} onClick={() => void downloadInvigilatorPdf()} sx={{ textTransform: 'none', borderRadius: 2, px: 2.5, py: 1, fontWeight: 600, bgcolor: '#fff' }}>
-                Download PDF
-              </Button>
-              <Button variant="outlined" color="error" disabled={!selectedExamTypeId && !selectedListId} onClick={() => void handleClear()}
-                sx={{ textTransform: 'none', borderRadius: 2, px: 2.5, py: 1, fontWeight: 600, borderColor: '#fecaca', color: '#dc2626', bgcolor: '#fff', '&:hover': { borderColor: '#f87171', bgcolor: '#fef2f2' } }}>
-                Clear Assignments
-              </Button>
-            </Stack>
           </Stack>
 
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.5 }}>
-            <FormControl size="small" fullWidth>
-              <InputLabel>Examination Type</InputLabel>
-              <Select label="Examination Type" value={selectedExamTypeId} onChange={(e) => { setSelectedExamTypeId(e.target.value); setSelectedListId(''); }} sx={{ bgcolor: '#fff', borderRadius: 2 }}>
-                <MenuItem value="">All types</MenuItem>
-                {examTypes.map((t) => <MenuItem key={t.id} value={t.id}>{t.name} ({t.academicYear} {t.term})</MenuItem>)}
-              </Select>
-            </FormControl>
-            <FormControl size="small" fullWidth>
-              <InputLabel>Examination List</InputLabel>
-              <Select label="Examination List" value={selectedListId} onChange={(e) => setSelectedListId(e.target.value)} sx={{ bgcolor: '#fff', borderRadius: 2 }}>
-                <MenuItem value="">Select examination list</MenuItem>
-                {lists.map((l) => (
-                  <MenuItem key={l.id} value={l.id}>{(l.examinationCode || 'EX')} / {(l.listCode || 'EL')} · {l.examinationName || l.academicYear} · {l.academicYear} {l.term}</MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-          </Box>
-        </Stack>
+          <Stack direction="row" spacing={0.9} alignItems="center" flexWrap="wrap" useFlexGap sx={{ width: { xs: '100%', lg: 'auto' } }}>
+            <Button variant="contained" size="small" startIcon={<AutorenewOutlinedIcon />} onClick={() => void openWizard(true)}
+              sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, px: 1.9, height: 38, fontWeight: 800, fontSize: '0.8rem', whiteSpace: 'nowrap', boxShadow: '0 6px 16px rgba(0,4,53,0.18)', '&:hover': { bgcolor: '#0b1a4a' } }}>
+              {assignments.length > 0 ? 'Regenerate' : 'Generate'}
+            </Button>
+            <Button variant="outlined" size="small" startIcon={<HistoryOutlinedIcon sx={{ fontSize: 18 }} />} onClick={() => void openRegenerationHistory()}
+              sx={{ textTransform: 'none', borderRadius: 2, height: 38, px: 1.5, fontWeight: 700, fontSize: '0.8rem', bgcolor: '#fff', borderColor: '#dbe2ef', color: '#334155' }}>
+              History
+            </Button>
+            <Tooltip title={selected ? 'Download invigilation PDF' : 'Select a list to download'}>
+              <span>
+                <IconButton size="small" disabled={!selected} onClick={() => void downloadInvigilatorPdf()}
+                  sx={{ width: 38, height: 38, borderRadius: 2, border: '1px solid #dbe2ef', bgcolor: '#fff', color: '#334155', '&:hover': { bgcolor: '#f8fafc' } }}>
+                  <DownloadOutlinedIcon sx={{ fontSize: 19 }} />
+                </IconButton>
+              </span>
+            </Tooltip>
+            <Tooltip title="More actions">
+              <IconButton size="small" onClick={(e) => setActionsAnchor(e.currentTarget)}
+                sx={{ width: 38, height: 38, borderRadius: 2, border: '1px solid #dbe2ef', bgcolor: '#fff', color: '#334155', '&:hover': { bgcolor: '#f8fafc' } }}>
+                <MoreVertOutlinedIcon sx={{ fontSize: 20 }} />
+              </IconButton>
+            </Tooltip>
+          </Stack>
+        </Box>
+
+        <Divider />
+
+        <Box sx={{ px: { xs: 2, md: 2.5 }, py: 1.5, display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', xl: 'minmax(220px, 1.1fr) minmax(260px, 1.6fr) auto' }, gap: 1.25, alignItems: 'center', bgcolor: 'rgba(255,255,255,0.72)' }}>
+          <FormControl size="small" fullWidth>
+            <InputLabel>Examination Type</InputLabel>
+            <Select label="Examination Type" value={selectedExamTypeId} onChange={(e) => { setSelectedExamTypeId(e.target.value); setSelectedListId(''); }} sx={{ bgcolor: '#fff', borderRadius: 2 }}>
+              <MenuItem value="">{pageTab === 1 ? 'Select type for Room Summary' : 'All types'}</MenuItem>
+              {examTypes.map((t) => <MenuItem key={t.id} value={t.id}>{t.name} ({t.academicYear} {t.term})</MenuItem>)}
+            </Select>
+          </FormControl>
+          <FormControl size="small" fullWidth>
+            <InputLabel>Examination List</InputLabel>
+            <Select label="Examination List" value={selectedListId} onChange={(e) => setSelectedListId(e.target.value)} sx={{ bgcolor: '#fff', borderRadius: 2 }}>
+              <MenuItem value="">Select examination list</MenuItem>
+              {listsForSelectedType.map((l) => (
+                <MenuItem key={l.id} value={l.id}>{(l.examinationCode || 'EX')} / {(l.listCode || 'EL')} · {l.examinationName || l.academicYear} · {l.academicYear} {l.term}</MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+          <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap sx={{ display: { xs: 'none', xl: 'flex' } }}>
+            <Chip size="small" label={selectedListId ? `${assignments.length} assignments` : `${listsForSelectedType.length} lists`} sx={{ height: 24, fontSize: '0.7rem', fontWeight: 700, bgcolor: '#eef2ff', color: '#3730a3' }} />
+            {selected ? <Chip size="small" label={`${stats?.totalExaminationDays || 0} exam days`} sx={{ height: 24, fontSize: '0.7rem', fontWeight: 700 }} /> : null}
+            {stats?.unassignedRooms ? <Chip size="small" color="warning" label={`${stats.unassignedRooms} unassigned`} sx={{ height: 24, fontSize: '0.7rem', fontWeight: 700 }} /> : null}
+          </Stack>
+        </Box>
       </Paper>
 
+      <Menu anchorEl={actionsAnchor} open={Boolean(actionsAnchor)} onClose={() => setActionsAnchor(null)} PaperProps={{ sx: { minWidth: 220, borderRadius: 2, mt: 0.75 } }}>
+        <MenuItem onClick={() => { setActionsAnchor(null); void openRegenerationHistory(); }} sx={{ gap: 1, fontSize: '0.84rem' }}>
+          <HistoryOutlinedIcon sx={{ fontSize: 18, color: '#475569' }} /> Regeneration history
+        </MenuItem>
+        <MenuItem disabled={!selected} onClick={() => { setActionsAnchor(null); void downloadInvigilatorPdf(); }} sx={{ gap: 1, fontSize: '0.84rem' }}>
+          <DownloadOutlinedIcon sx={{ fontSize: 18, color: '#475569' }} /> Download PDF
+        </MenuItem>
+        <Divider />
+        <MenuItem disabled={!selectedExamTypeId && !selectedListId} onClick={() => { setActionsAnchor(null); void handleClear(); }} sx={{ gap: 1, fontSize: '0.84rem', color: '#dc2626' }}>
+          <DeleteOutlineOutlinedIcon sx={{ fontSize: 18 }} /> Clear assignments
+        </MenuItem>
+      </Menu>
+
       <Paper elevation={0} sx={{ border: '1px solid #e2e8f0', borderRadius: 3, overflow: 'hidden', bgcolor: '#fff' }}>
-        <Tabs value={pageTab} onChange={(_, v) => setPageTab(v as 0 | 1)} sx={{ minHeight: 46, '& .MuiTab-root': { textTransform: 'none', fontWeight: 700, minHeight: 46, color: '#64748b' }, '& .Mui-selected': { color: NAVY }, '& .MuiTabs-indicator': { bgcolor: NAVY, height: 3 } }}>
-          <Tab label="Invigilator Management" value={0} />
-          <Tab label="Room Summary" value={1} />
+        <Tabs value={pageTab} onChange={(_, v) => setPageTab(v as 0 | 1)} variant="fullWidth" sx={{ minHeight: 44, '& .MuiTab-root': { textTransform: 'none', fontWeight: 800, minHeight: 44, fontSize: { xs: '0.78rem', sm: '0.84rem' }, color: '#64748b' }, '& .Mui-selected': { color: NAVY }, '& .MuiTabs-indicator': { bgcolor: NAVY, height: 3, borderRadius: 3 } }}>
+          <Tab icon={<GroupsOutlinedIcon sx={{ fontSize: 18 }} />} iconPosition="start" label="Invigilator Management" value={0} />
+          <Tab icon={<MeetingRoomOutlinedIcon sx={{ fontSize: 18 }} />} iconPosition="start" label="Room Summary" value={1} />
         </Tabs>
       </Paper>
 
       {pageTab === 1 ? (
-        <ExaminationRoomSummaryTab examTypes={examTypes} lists={lists} />
+        <ExaminationRoomSummaryTab
+          examTypes={examTypes}
+          lists={listsForSelectedType}
+          selectedExamTypeId={selectedExamTypeId}
+          selectedListId={selectedListId}
+        />
       ) : (
       <>
 
@@ -873,42 +1146,72 @@ export default function ExaminationInvigilatorsPage() {
 
       {selected && stats ? (
         <>
-          <Stack direction={{ xs: 'column', md: 'row' } as any} spacing={1.5} sx={{ flexWrap: 'wrap' }} useFlexGap>
+          {(selected as any).classesWithoutTimetable?.length ? (
+            <Alert severity={(selected as any).roomsUsingListTimetable?.length ? 'warning' : 'error'} sx={{ borderRadius: 2 }}>
+              <Typography sx={{ fontWeight: 700, fontSize: '0.84rem' }}>
+                {(selected as any).classesWithoutTimetable.length} class{(selected as any).classesWithoutTimetable.length === 1 ? '' : 'es'} have no examination timetable
+              </Typography>
+              <Typography sx={{ fontSize: '0.78rem', mt: 0.25 }}>
+                {((selected as any).classesWithoutTimetable as string[]).slice(0, 8).join(', ')}
+                {((selected as any).classesWithoutTimetable as string[]).length > 8 ? ` +${(selected as any).classesWithoutTimetable.length - 8} more` : ''}.
+                {(selected as any).roomsUsingListTimetable?.length
+                  ? ` Their rooms use the list timetable for invigilation (${(selected as any).roomsUsingListTimetable.length} room${(selected as any).roomsUsingListTimetable.length === 1 ? '' : 's'}). Add a class timetable if those classes sit different papers or times.`
+                  : ' The list also has no timetable slots, so those rooms cannot be invigilated until a timetable is added.'}
+              </Typography>
+            </Alert>
+          ) : null}
+          {unassigned.length ? (
+            <Alert severity="warning" sx={{ borderRadius: 2 }}>
+              <Typography sx={{ fontWeight: 700, fontSize: '0.84rem' }}>
+                {unassigned.length} room-session{unassigned.length === 1 ? '' : 's'} could not be fully assigned in the last generation
+              </Typography>
+              <Typography sx={{ fontSize: '0.78rem', mt: 0.25 }}>
+                {unassigned.slice(0, 6).map((u) => `${u.roomName} · ${u.date} · ${u.session} (${u.assigned}/${u.needed})`).join('; ')}
+                {unassigned.length > 6 ? ` +${unassigned.length - 6} more` : ''}. Add more teachers or reduce invigilators per room.
+              </Typography>
+            </Alert>
+          ) : null}
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0,1fr))', md: 'repeat(5, minmax(0,1fr))' }, gap: { xs: 1, sm: 1.25 } }}>
             <StatCard label="Exam Days" value={stats.totalExaminationDays} icon={<EventNoteOutlinedIcon />} tone="#2563eb" />
             <StatCard label="Exam Rooms" value={stats.totalExaminationRooms} icon={<MeetingRoomOutlinedIcon />} tone="#0891b2" />
             <StatCard label="Available Teachers" value={stats.availableTeachers} icon={<PersonSearchOutlinedIcon />} tone="#059669" />
             <StatCard label="Assigned Invigilators" value={stats.assignedInvigilators} icon={<GroupsOutlinedIcon />} tone="#7c3aed" />
             <StatCard label="Unassigned Room-Sessions" value={stats.unassignedRooms} icon={<WarningAmberOutlinedIcon />} tone="#d97706" />
-          </Stack>
+          </Box>
 
           <Paper elevation={0} sx={{ border: '1px solid #e2e8f0', borderRadius: 3, overflow: 'hidden' }}>
-            <Box sx={{ p: 2, px: 2.5, borderBottom: '1px solid #e2e8f0', bgcolor: '#f8fafc' }}>
-              <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.5} justifyContent="space-between" alignItems={{ lg: 'center' }}>
-                <Box>
-                  <Typography sx={{ fontWeight: 800, color: NAVY }}>Room Invigilation Overview</Typography>
-                  <Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Rooms, assigned classes, exam slots, invigilator coverage status across exam dates.</Typography>
+            <Box sx={{ p: { xs: 1.75, md: 2.25 }, borderBottom: '1px solid #e2e8f0', bgcolor: '#f8fafc' }}>
+              <Stack direction="row" spacing={1} justifyContent="space-between" alignItems="center" sx={{ mb: 1.25 }}>
+                <Box sx={{ minWidth: 0 }}>
+                  <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                    <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: { xs: '0.98rem', md: '1.05rem' } }}>Room Invigilation Overview</Typography>
+                    <Chip size="small" label={`${roomSummaries.length} room${roomSummaries.length === 1 ? '' : 's'}`} sx={{ height: 22, fontSize: '0.68rem', fontWeight: 700 }} />
+                  </Stack>
+                  <Typography sx={{ fontSize: { xs: '0.72rem', md: '0.78rem' }, color: '#64748b', mt: 0.25 }}>Coverage by room, class and exam session. Completed sessions are kept for reference.</Typography>
                 </Box>
-                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
-                  <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon />} onClick={() => void downloadRoomOverviewAllDatesPdf()} sx={{ textTransform: 'none', borderRadius: 1.5, fontWeight: 700, bgcolor: '#fff' }}>
-                    Download PDF (All Dates)
-                  </Button>
-                  <FormControl size="small" sx={{ minWidth: 150 }}><InputLabel>Date</InputLabel>
-                    <Select label="Date" value={filterDate} onChange={(e)=>setFilterDate(e.target.value)}><MenuItem value="">All dates</MenuItem>{filterDates.map((d)=><MenuItem key={d} value={d}>{d}</MenuItem>)}</Select>
-                  </FormControl>
-                  <FormControl size="small" sx={{ minWidth: 140 }}><InputLabel>Session</InputLabel>
-                    <Select label="Session" value={filterSession} onChange={(e)=>setFilterSession(e.target.value)}><MenuItem value="">All</MenuItem>{filterSessions.map((session) => <MenuItem key={session.code} value={session.code}>{session.name}{session.startTime ? ` · ${session.startTime}` : ''}</MenuItem>)}</Select>
-                  </FormControl>
-                  <TextField size="small" label="Room" value={filterRoom} onChange={(e)=>setFilterRoom(e.target.value)} sx={{ minWidth: 140 }} />
-                  <TextField size="small" label="Invigilator name" value={filterInvigilator} onChange={(e)=>setFilterInvigilator(e.target.value)} sx={{ minWidth: 170 }} />
-                </Stack>
+                <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon sx={{ fontSize: 16 }} />} onClick={() => void downloadRoomOverviewAllDatesPdf()}
+                  sx={{ display: { xs: 'none', sm: 'inline-flex' }, textTransform: 'none', borderRadius: 1.75, fontWeight: 700, bgcolor: '#fff', height: 34, whiteSpace: 'nowrap' }}>
+                  PDF
+                </Button>
               </Stack>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', lg: 'repeat(4, minmax(0, 1fr))' }, gap: 1 }}>
+                <FormControl size="small" fullWidth><InputLabel>Date</InputLabel>
+                  <Select label="Date" value={filterDate} onChange={(e)=>setFilterDate(e.target.value)} sx={{ bgcolor: '#fff', borderRadius: 2 }}><MenuItem value="">All dates</MenuItem>{filterDates.map((d)=><MenuItem key={d} value={d}>{d}</MenuItem>)}</Select>
+                </FormControl>
+                <FormControl size="small" fullWidth><InputLabel>Session</InputLabel>
+                  <Select label="Session" value={filterSession} onChange={(e)=>setFilterSession(e.target.value)} sx={{ bgcolor: '#fff', borderRadius: 2 }}><MenuItem value="">All</MenuItem>{filterSessions.map((session) => <MenuItem key={session.code} value={session.code}>{session.name}{session.startTime ? ` · ${session.startTime}` : ''}</MenuItem>)}</Select>
+                </FormControl>
+                <TextField size="small" label="Room" value={filterRoom} onChange={(e)=>setFilterRoom(e.target.value)} fullWidth sx={{ '& .MuiOutlinedInput-root': { bgcolor: '#fff', borderRadius: 2 } }} />
+                <TextField size="small" label="Invigilator name" value={filterInvigilator} onChange={(e)=>setFilterInvigilator(e.target.value)} fullWidth sx={{ '& .MuiOutlinedInput-root': { bgcolor: '#fff', borderRadius: 2 } }} />
+              </Box>
             </Box>
-            <TableContainer>
-              <Table size="small">
+
+            <TableContainer sx={{ display: { xs: 'none', md: 'block' } }}>
+              <Table size="small" sx={{ minWidth: 900 }}>
                 <TableHead>
                   <TableRow>
-                    {['Rooms','Class assigned','Class with exam slots','Invigilators assigned','Coverage status','Actions'].map((h)=>(
-                      <TableCell key={h} sx={{ fontWeight: 800, fontSize: '0.72rem', textTransform: 'uppercase', bgcolor: '#fff' }}>{h}</TableCell>
+                    {['Room','Class assigned','Class with exam slots','Invigilators','Coverage status','Actions'].map((h)=>(
+                      <TableCell key={h} sx={{ fontWeight: 800, fontSize: '0.7rem', textTransform: 'uppercase', bgcolor: '#fff', whiteSpace: 'nowrap' }}>{h}</TableCell>
                     ))}
                   </TableRow>
                 </TableHead>
@@ -916,25 +1219,27 @@ export default function ExaminationInvigilatorsPage() {
                   {roomSummaries.length === 0 ? (
                     <TableRow><TableCell colSpan={6} sx={{ py: 4, textAlign: 'center', color: '#64748b' }}>No room data for selected filters.</TableCell></TableRow>
                   ) : roomSummaries.map((r: any) => {
-                    const statusLabel = r.status === 'COVERED' ? 'Covered (all dates)' : r.status === 'PARTIAL' ? 'Missing some dates' : r.status === 'MISSING' ? 'Missing invigilators' : 'No exam slots';
-                    const statusColor = r.status === 'COVERED' ? 'success' : r.status === 'PARTIAL' ? 'warning' : r.status === 'MISSING' ? 'error' : 'default';
+                    const meta = roomStatusMeta(r.status);
                     return (
                       <TableRow key={r.roomId} hover>
-                        <TableCell sx={{ fontWeight: 700, color: NAVY }}>{r.roomName}{r.roomNumber ? ` (${r.roomNumber})` : ''}</TableCell>
-                        <TableCell sx={{ maxWidth: 220 }}><Typography sx={{ fontSize: '0.8rem' }}>{r.classAssigned.length ? r.classAssigned.join(', ') : '—'}</Typography></TableCell>
-                        <TableCell sx={{ maxWidth: 220 }}><Typography sx={{ fontSize: '0.8rem' }}>{r.classWithExamSlots.length ? r.classWithExamSlots.join(', ') : '—'}</Typography></TableCell>
+                        <TableCell sx={{ fontWeight: 700, color: NAVY, whiteSpace: 'nowrap' }}>{r.roomName}{r.roomNumber ? ` (${r.roomNumber})` : ''}</TableCell>
+                        <TableCell sx={{ maxWidth: 200 }}><Typography sx={{ fontSize: '0.78rem' }}>{r.classAssigned.length ? r.classAssigned.join(', ') : '—'}</Typography></TableCell>
+                        <TableCell sx={{ maxWidth: 200 }}><Typography sx={{ fontSize: '0.78rem' }}>{r.classWithExamSlots.length ? r.classWithExamSlots.join(', ') : '—'}</Typography></TableCell>
                         <TableCell>
                           <Typography sx={{ fontWeight: 700 }}>{r.invigilators.length}</Typography>
-                          <Typography sx={{ fontSize: '0.72rem', color: '#64748b' }}>{r.invigilators.slice(0,2).join(', ')}{r.invigilators.length > 2 ? ` +${r.invigilators.length-2}` : ''}</Typography>
+                          <Typography sx={{ fontSize: '0.7rem', color: '#64748b', maxWidth: 170 }} noWrap>{r.invigilators.slice(0,2).join(', ')}{r.invigilators.length > 2 ? ` +${r.invigilators.length-2}` : ''}</Typography>
                         </TableCell>
                         <TableCell>
-                          <Chip size="small" color={statusColor as any} label={statusLabel} />
-                          {r.missingDates.length ? <Typography sx={{ fontSize: '0.7rem', color: '#b45309', mt: 0.5 }}>Missing: {r.missingDates.slice(0,2).join(', ')}{r.missingDates.length>2?` +${r.missingDates.length-2}`:''}</Typography> : null}
+                          <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                            <Chip size="small" color={meta.color} label={meta.label} sx={{ height: 22, fontSize: '0.68rem', fontWeight: 700 }} />
+                            {r.completedSlots ? <Chip size="small" variant="outlined" label={`${r.completedSlots} completed`} sx={{ height: 22, fontSize: '0.66rem' }} /> : null}
+                          </Stack>
+                          {r.missingDates.length ? <Typography sx={{ fontSize: '0.68rem', color: '#b45309', mt: 0.5 }}>Missing: {r.missingDates.slice(0,2).join(', ')}{r.missingDates.length>2?` +${r.missingDates.length-2}`:''}</Typography> : null}
                         </TableCell>
                         <TableCell>
                           <Stack direction="row" spacing={0.75}>
-                            <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon sx={{ fontSize: 14 }} />} onClick={() => void downloadSingleRoomAllDatesPdf(r)} sx={{ textTransform: 'none', borderRadius: 1.5, minWidth: 0, px: 1 }}>PDF</Button>
-                            <Button size="small" variant="outlined" onClick={() => setRoomView(r)} sx={{ textTransform: 'none', borderRadius: 1.5 }}>View</Button>
+                            <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon sx={{ fontSize: 14 }} />} onClick={() => void downloadSingleRoomAllDatesPdf(r)} sx={{ textTransform: 'none', borderRadius: 1.5, minWidth: 0, px: 1, height: 30, fontSize: '0.72rem' }}>PDF</Button>
+                            <Button size="small" variant="outlined" onClick={() => setRoomView(r)} sx={{ textTransform: 'none', borderRadius: 1.5, height: 30, fontSize: '0.72rem' }}>View</Button>
                           </Stack>
                         </TableCell>
                       </TableRow>
@@ -943,6 +1248,36 @@ export default function ExaminationInvigilatorsPage() {
                 </TableBody>
               </Table>
             </TableContainer>
+
+            <Box sx={{ display: { xs: 'block', md: 'none' }, p: 1.25, bgcolor: '#f8fafc' }}>
+              {roomSummaries.length === 0 ? (
+                <Box sx={{ p: 3, textAlign: 'center', color: '#64748b', fontSize: '0.82rem' }}>No room data for selected filters.</Box>
+              ) : roomSummaries.map((r: any) => {
+                const meta = roomStatusMeta(r.status);
+                return (
+                  <Paper key={r.roomId} variant="outlined" sx={{ p: 1.4, mb: 1.1, borderRadius: 2, bgcolor: '#fff' }}>
+                    <Stack direction="row" spacing={1} justifyContent="space-between" alignItems="flex-start">
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '0.9rem' }} noWrap>{r.roomName}{r.roomNumber ? ` (${r.roomNumber})` : ''}</Typography>
+                        <Typography sx={{ fontSize: '0.7rem', color: '#64748b' }} noWrap>{r.classAssigned.join(', ') || 'No class assigned'}</Typography>
+                      </Box>
+                      <Chip size="small" color={meta.color} label={meta.label} sx={{ height: 22, fontSize: '0.66rem', fontWeight: 700, flexShrink: 0 }} />
+                    </Stack>
+                    <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mt: 1 }}>
+                      <Chip size="small" label={`${r.invigilators.length} invigilator${r.invigilators.length === 1 ? '' : 's'}`} sx={{ height: 22, fontSize: '0.66rem' }} />
+                      <Chip size="small" label={`${r.totalSlots} session${r.totalSlots === 1 ? '' : 's'}`} sx={{ height: 22, fontSize: '0.66rem' }} />
+                      {r.completedSlots ? <Chip size="small" variant="outlined" label={`${r.completedSlots} completed`} sx={{ height: 22, fontSize: '0.64rem' }} /> : null}
+                      {r.missingDates.length ? <Chip size="small" color="warning" label={`${r.missingDates.length} missing`} sx={{ height: 22, fontSize: '0.66rem' }} /> : null}
+                    </Stack>
+                    <Typography sx={{ fontSize: '0.72rem', color: '#475569', mt: 0.9 }} noWrap>{r.invigilators.length ? r.invigilators.join(', ') : 'No invigilators assigned'}</Typography>
+                    <Stack direction="row" spacing={0.75} sx={{ mt: 1.1 }}>
+                      <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon sx={{ fontSize: 14 }} />} onClick={() => void downloadSingleRoomAllDatesPdf(r)} sx={{ flex: 1, textTransform: 'none', borderRadius: 1.5, height: 32, fontSize: '0.72rem' }}>PDF</Button>
+                      <Button size="small" variant="contained" onClick={() => setRoomView(r)} sx={{ flex: 1, textTransform: 'none', borderRadius: 1.5, height: 32, fontSize: '0.72rem', bgcolor: NAVY, '&:hover': { bgcolor: '#0b1a4a' } }}>View</Button>
+                    </Stack>
+                  </Paper>
+                );
+              })}
+            </Box>
           </Paper>
         </>
       ) : null}
@@ -955,11 +1290,11 @@ export default function ExaminationInvigilatorsPage() {
         <DialogContent sx={{ bgcolor: '#f8fafc', px: 3, py: 3 }}>
           {roomView ? (
             <Stack spacing={2}>
-              <Alert severity={roomView.status === 'COVERED' ? 'success' : roomView.status === 'PARTIAL' ? 'warning' : roomView.status === 'MISSING' ? 'error' : 'info'}>
-                Status: {roomView.status === 'COVERED' ? 'Covered for all exam dates' : roomView.status === 'PARTIAL' ? 'Some exam dates missing invigilators' : roomView.status === 'MISSING' ? 'Missing invigilators' : 'No exam slots in selected filter'}
+              <Alert severity={roomStatusMeta(roomView.status).severity}>
+                Status: {roomStatusMeta(roomView.status).label}{roomView.completedSlots ? ` · ${roomView.completedSlots} completed session${roomView.completedSlots === 1 ? '' : 's'}` : ''}
               </Alert>
               <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid #e2e8f0', borderRadius: 2 }}>
-                <Table size="small">
+                <Table size="small" sx={{ minWidth: 760 }}>
                   <TableHead><TableRow>{['Date','Session','Time','Classes with Exam','Invigilator(s)','Status','Actions'].map(h=><TableCell key={h} sx={{ fontWeight: 800, fontSize: '0.72rem', textTransform: 'uppercase' }}>{h}</TableCell>)}</TableRow></TableHead>
                   <TableBody>
                     {(roomView.details || []).sort((a:any,b:any)=>a.examDate.localeCompare(b.examDate)||String(a.startTime || '').localeCompare(String(b.startTime || ''))).map((d:any, i:number) => {
@@ -989,7 +1324,11 @@ export default function ExaminationInvigilatorsPage() {
                             </Stack>
                           ) : <Typography component="span" sx={{ color: '#dc2626', fontSize: '0.8rem' }}>Missing</Typography>}
                         </TableCell>
-                        <TableCell><Chip size="small" color={d.status === 'COVERED' ? 'success' : 'error'} label={d.status === 'COVERED' ? 'Covered' : 'Missing'} /></TableCell>
+                        <TableCell>
+                          {d.completed
+                            ? <Chip size="small" label="Completed" variant="outlined" />
+                            : <Chip size="small" color={d.status === 'COVERED' ? 'success' : 'error'} label={d.status === 'COVERED' ? 'Covered' : 'Missing'} />}
+                        </TableCell>
                         <TableCell>
                           <Button size="small" variant="contained" onClick={() => {
                             const listId = selected?.list?.id || selectedListId;
@@ -1021,8 +1360,10 @@ export default function ExaminationInvigilatorsPage() {
 
       <Dialog open={wizardOpen} onClose={() => !generating && setWizardOpen(false)} fullWidth maxWidth="lg" PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
         <DialogTitle sx={{ px: 3, py: 2.25, borderBottom: '1px solid #e2e8f0', bgcolor: '#fff' }}>
-          <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '1.15rem' }}>Generate Invigilator Assignments</Typography>
-          <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mt: 0.25 }}>Choose an examination type, select one or more examination lists, then configure teachers and assignment mode.</Typography>
+          <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '1.15rem' }}>{regenMode ? 'Regenerate Invigilator Assignments' : 'Generate Invigilator Assignments'}</Typography>
+          <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mt: 0.25 }}>
+            {regenMode ? 'Select examination scope, review previously selected teachers, and regenerate room supervision without changing timetables or student allocations.' : 'Choose an examination type, select one or more examination lists, then configure teachers and assignment mode.'}
+          </Typography>
         </DialogTitle>
         <DialogContent sx={{ bgcolor: '#f8fafc', px: 3, py: 3 }}>
           <Stepper activeStep={wizardStep} alternativeLabel sx={{ mb: 3, pt: 1 }}>
@@ -1132,35 +1473,77 @@ export default function ExaminationInvigilatorsPage() {
 
           {wizardStep === 1 && (
             <Paper elevation={0} sx={{ p: 2, border: '1px solid #e2e8f0', borderRadius: 2 }}>
-              <Stack direction={{ xs: 'column', md: 'row' } as any} justifyContent="space-between" spacing={1.5} sx={{ mb: 2 }}>
+              <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" spacing={1.5} sx={{ mb: 1.5 }}>
                 <Box>
-                  <Typography sx={{ fontWeight: 700, color: NAVY }}>Select Teachers / Invigilators</Typography>
-                  <Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Source: existing IAM/organization user records.</Typography>
+                  <Typography sx={{ fontWeight: 800, color: NAVY }}>{regenMode ? 'Select Teachers for Regeneration' : 'Select Teachers / Invigilators'}</Typography>
+                  <Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>
+                    {regenMode ? 'Only teachers previously used in the selected lists are loaded. Enable Include all to load other eligible teachers.' : 'Source: existing IAM/organization user records.'}
+                  </Typography>
+                  {regenMode ? (
+                    <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mt: 0.75 }}>
+                      {wizardSelectedLists.map((list) => (
+                        <Chip key={list.id} size="small" variant="outlined" label={list.listCode || list.examinationName || list.id} />
+                      ))}
+                    </Stack>
+                  ) : null}
                 </Box>
                 <Stack direction="row" spacing={1} useFlexGap>
-                  <Button size="small" variant="outlined" onClick={() => setPickedTeacherIds(filteredTeachers.map((t) => t.id))} sx={{ textTransform: 'none' }}>Select all</Button>
-                  <Button size="small" variant="outlined" onClick={() => setPickedTeacherIds([])} sx={{ textTransform: 'none' }}>Deselect</Button>
+                  <Button size="small" variant="outlined" onClick={() => setPickedTeacherIds((prev) => Array.from(new Set([...prev, ...filteredTeachers.map((t) => t.id)])))} sx={{ textTransform: 'none' }}>Select all</Button>
+                  <Button size="small" variant="outlined" onClick={() => setPickedTeacherIds((prev) => prev.filter((id) => !filteredTeachers.some((t) => t.id === id)))} sx={{ textTransform: 'none' }}>Deselect</Button>
                 </Stack>
               </Stack>
-              <Stack direction={{ xs: 'column', md: 'row' } as any} spacing={1.5} sx={{ mb: 1.5 }}>
-                <TextField size="small" placeholder="Search teachers" value={teacherSearch} onChange={(e) => setTeacherSearch(e.target.value)} fullWidth />
-                <Chip label={`${pickedTeacherIds.length} selected`} />
+
+              {regenMode ? (
+                <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2, bgcolor: '#f8fafc' }}>
+                  <FormControlLabel
+                    control={<Checkbox checked={regenIncludeAll} onChange={(e) => setRegenIncludeAll(e.target.checked)} />}
+                    label={<Box><Typography sx={{ fontWeight: 700, fontSize: '0.88rem' }}>Include all teachers, including those not previously used in the selected lists.</Typography><Typography sx={{ fontSize: '0.76rem', color: '#64748b' }}>When checked, all eligible teachers are retrieved and selected by default. Newly included teachers are clearly marked.</Typography></Box>}
+                  />
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mt: 1 }}>
+                    <Chip size="small" label={`${regenContext?.stats.previouslySelectedTeachers ?? 0} used in selected lists`} color="primary" variant="outlined" />
+                    {regenIncludeAll ? <Chip size="small" label={`${regenContext?.stats.availableTeachers ?? 0} eligible in organization`} variant="outlined" /> : null}
+                    <Chip size="small" label={`${pickedTeacherIds.length} selected`} sx={{ bgcolor: '#ecfdf5', color: '#047857', fontWeight: 700 }} />
+                    {regenContext?.stats.peakRoomsPerSession ? <Chip size="small" label={`peak ${regenContext.stats.peakRoomsPerSession} rooms/session`} variant="outlined" /> : null}
+                    {regenContext?.stats.completedSessions ? <Chip size="small" label={`${regenContext.stats.completedSessions} completed sessions kept`} variant="outlined" /> : null}
+                  </Stack>
+                  {regenContext?.stats.peakRoomsPerSession ? <Typography sx={{ mt: 1, fontSize: '0.75rem', color: '#64748b' }}>Exact availability, including teachers already booked in other lists, is checked in the next step.</Typography> : null}
+                </Paper>
+              ) : null}
+
+              <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ mb: 1.5 }}>
+                <TextField size="small" placeholder="Search teacher by name" value={teacherSearch} onChange={(e) => setTeacherSearch(e.target.value)} fullWidth />
+                {!regenMode ? <Chip label={`${pickedTeacherIds.length} selected`} /> : null}
               </Stack>
-              <Box sx={{ maxHeight: 320, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}>
-                {filteredTeachers.map((t) => {
-                  const checked = pickedTeacherIds.includes(t.id);
-                  return (
-                    <Box key={t.id} sx={{ px: 1.5, py: 1, borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', gap: 1 }}>
-                      <Checkbox checked={checked} onChange={(e) => setPickedTeacherIds((prev) => e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id))} />
-                      <Box sx={{ flex: 1 }}>
-                        <Typography sx={{ fontWeight: 700, fontSize: '0.9rem', color: NAVY }}>{t.name}</Typography>
-                        <Typography sx={{ fontSize: '0.75rem', color: '#64748b' }}>{t.email || '—'}{t.isTeacher ? ' · Teacher' : ''}</Typography>
+
+              {regenLoading ? (
+                <Box sx={{ py: 4, display: 'grid', placeItems: 'center' }}><CircularProgress size={24} /></Box>
+              ) : (
+                <Box sx={{ maxHeight: 380, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}>
+                  <Box sx={{ px: 1.5, py: 0.9, bgcolor: '#f8fafc', borderBottom: '1px solid #e2e8f0', position: 'sticky', top: 0, zIndex: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
+                    <Typography sx={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Teacher</Typography>
+                    <Typography sx={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 700 }}>{filteredTeachers.length} shown</Typography>
+                  </Box>
+                  {filteredTeachers.map((t: any) => {
+                    const checked = pickedTeacherIds.includes(t.id);
+                    const prev = !!t.previouslySelected;
+                    return (
+                      <Box key={t.id} sx={{ px: 1.25, py: 0.9, borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'flex-start', gap: 0.75, bgcolor: checked ? '#f8faff' : '#fff', transition: 'background .15s ease' }}>
+                        <Checkbox checked={checked} onChange={(e) => setPickedTeacherIds((p) => e.target.checked ? [...p, t.id] : p.filter((id) => id !== t.id))} size="small" sx={{ p: 0.5, mt: 0.1 }} />
+                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                          <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                            <Typography sx={{ fontWeight: 700, fontSize: { xs: '0.82rem', sm: '0.88rem' }, color: NAVY }} noWrap>{t.name}</Typography>
+                            {regenMode ? (
+                              <Chip size="small" label={prev ? 'Used in selected lists' : 'Newly included'} color={prev ? 'primary' : 'default'} variant={prev ? 'filled' : 'outlined'} sx={{ height: 20, fontSize: '0.62rem', fontWeight: 700 }} />
+                            ) : null}
+                          </Stack>
+                          <Typography sx={{ fontSize: '0.72rem', color: '#64748b', mt: 0.15 }} noWrap>{t.email || '—'} · {t.isTeacher == null ? 'Previously assigned' : t.isTeacher ? 'Teacher' : 'Staff'}</Typography>
+                        </Box>
                       </Box>
-                    </Box>
-                  );
-                })}
-                {!filteredTeachers.length ? <Box sx={{ p: 3, color: '#64748b', textAlign: 'center' }}>No teachers/users found.</Box> : null}
-              </Box>
+                    );
+                  })}
+                  {!filteredTeachers.length ? <Box sx={{ p: 3, color: '#64748b', textAlign: 'center', fontSize: '0.82rem' }}>{regenMode && !regenIncludeAll ? 'No teachers have previous assignments in the selected lists. Enable "Include all teachers" to add teachers.' : 'No teachers/users found.'}</Box> : null}
+                </Box>
+              )}
             </Paper>
           )}
 
@@ -1179,6 +1562,23 @@ export default function ExaminationInvigilatorsPage() {
                 </Box>
               </Alert>
 
+              {regenMode ? (
+                <Alert severity="info" icon={<AutorenewOutlinedIcon fontSize="small" />} sx={{ mb: 1.25, borderRadius: 2 }}>
+                  {rotationMode === 'DAILY' ? (
+                    <><b>Daily continuity:</b> the generator will keep a room’s teacher for that day when possible, while avoiding conflicts within this regeneration scope.</>
+                  ) : rotationMode === 'NONE' ? (
+                    <><b>Fixed room assignment:</b> the generator will try to keep the same teacher in that room across sessions, while avoiding conflicts within this regeneration scope.</>
+                  ) : (
+                    <><b>Session rotation:</b> the generator will rotate teachers between sessions when alternatives are available. Sessions that have already ended keep their existing assignments.</>
+                  )}
+                </Alert>
+              ) : null}
+              {regenMode ? (
+                <Alert severity="warning" sx={{ mb: 2, borderRadius: 2 }}>
+                  Existing bookings outside the selected lists will not block regeneration, as requested. This can assign a teacher to overlapping exams in those other lists.
+                </Alert>
+              ) : null}
+
               <RadioGroup value={mode} onChange={(e) => setMode(e.target.value as 'AUTO' | 'MANUAL')}>
                 <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2 }}>
                   <FormControlLabel value="AUTO" control={<Radio />} label={<Box><Typography sx={{ fontWeight: 700 }}>Automatic assignment</Typography><Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>Distribute selected teachers across all rooms and sessions, balancing load and avoiding same-session conflicts.</Typography></Box>} />
@@ -1193,12 +1593,21 @@ export default function ExaminationInvigilatorsPage() {
                 <FormControl size="small" sx={{ minWidth: 260 }}>
                   <InputLabel>Invigilator rotation</InputLabel>
                   <Select label="Invigilator rotation" value={rotationMode} onChange={(e) => setRotationMode(e.target.value as any)}>
-                    <MenuItem value="PER_SESSION">Change every session</MenuItem>
-                    <MenuItem value="DAILY">Change every day</MenuItem>
-                    <MenuItem value="NONE">Do not change (same invigilator)</MenuItem>
+                    <MenuItem value="PER_SESSION">Change every session (recommended)</MenuItem>
+                    <MenuItem value="DAILY">Keep same teacher for the day</MenuItem>
+                    <MenuItem value="NONE">Keep same teacher across all sessions</MenuItem>
                   </Select>
                 </FormControl>
               </Stack>
+
+              <Box sx={{ mb: 2 }}>
+                <StaffingPreviewAlert
+                  loading={staffingPreviewPending}
+                  error={staffingErrorCurrent}
+                  preview={staffingPreviewCurrent}
+                  onRetry={() => setStaffingPreviewRetry((value) => value + 1)}
+                />
+              </Box>
 
               {mode === 'MANUAL' && wizardManualEnabled ? (
                 <TableContainer sx={{ maxHeight: 280, border: '1px solid #e2e8f0', borderRadius: 2 }}>
@@ -1223,8 +1632,19 @@ export default function ExaminationInvigilatorsPage() {
 
           {wizardStep === 3 && wizardListIds.length > 0 && (
             <Paper elevation={0} sx={{ p: 2.25, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}>
-              <Typography sx={{ fontWeight: 800, color: NAVY, mb: 0.25 }}>Review & Generate</Typography>
-              <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mb: 1.5 }}>Confirm the scope before generating invigilator assignments.</Typography>
+              <Typography sx={{ fontWeight: 800, color: NAVY, mb: 0.25 }}>{regenMode ? 'Review & Regenerate' : 'Review & Generate'}</Typography>
+              <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mb: 1.5 }}>
+                {regenMode ? 'Confirm the regeneration scope. Assignments for upcoming sessions will be rotated and replaced; completed sessions keep their records. Timetables, rooms and student allocations will not change.' : 'Confirm the scope before generating invigilator assignments.'}
+              </Typography>
+              {regenMode ? <Alert severity="warning" sx={{ mb: 1.5, borderRadius: 2 }}>Upcoming assignments in the selected lists will be replaced; completed sessions are preserved. Bookings in other lists will not block regeneration and may overlap. TichaPortal will reflect the latest assignments immediately.</Alert> : null}
+              <Box sx={{ mb: 1.5 }}>
+                <StaffingPreviewAlert
+                  loading={staffingPreviewPending}
+                  error={staffingErrorCurrent}
+                  preview={staffingPreviewCurrent}
+                  onRetry={() => setStaffingPreviewRetry((value) => value + 1)}
+                />
+              </Box>
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.5 }}>
                 <Box sx={{ p: 1.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 2 }}>
                   <Typography sx={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Examination</Typography>
@@ -1243,10 +1663,21 @@ export default function ExaminationInvigilatorsPage() {
                 <Box sx={{ p: 1.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 2 }}>
                   <Typography sx={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Assignment scope</Typography>
                   <Typography sx={{ fontWeight: 800, mt: 0.5, color: NAVY }}>{pickedTeacherIds.length} teachers selected</Typography>
-                  <Typography sx={{ fontSize: '0.82rem', color: '#334155' }}>Mode: {mode} · Default per room: {defaultPerRoom} · Rotation: {rotationMode}</Typography>
+                  <Typography sx={{ fontSize: '0.82rem', color: '#334155' }}>
+                    Mode: {mode} · Default per room: {defaultPerRoom} · Rotation: {rotationMode}
+                  </Typography>
+                  {regenMode && regenContext ? (
+                    <Box sx={{ mt: 1, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 0.75 }}>
+                      <Chip size="small" label={`${regenContext.stats.totalExamDates} exam dates`} />
+                      <Chip size="small" label={`${regenContext.stats.totalSessions} sessions`} />
+                      <Chip size="small" label={`${regenContext.stats.totalRooms} rooms`} />
+                      <Chip size="small" label={regenIncludeAll ? `${regenContext.stats.availableTeachers} eligible in organization` : `${regenContext.stats.previouslySelectedTeachers} used in selected lists`} />
+                      {regenContext.stats.completedSessions ? <Chip size="small" variant="outlined" label={`${regenContext.stats.completedSessions} completed kept`} /> : null}
+                    </Box>
+                  ) : null}
                 </Box>
               </Box>
-              <Alert severity="info" sx={{ mt: 1.5, borderRadius: 2 }}>Invigilators are assigned only where timetable slots exist for allocated classes, and the same teacher is never placed in overlapping rooms/sessions.</Alert>
+              <Alert severity="info" sx={{ mt: 1.5, borderRadius: 2 }}>Invigilators are assigned only where timetable slots exist for allocated classes. The same teacher is never placed in overlapping rooms/sessions, and regeneration prefers a different teacher for each room/session to keep the rotation fair.</Alert>
               {unassigned.length ? <Alert severity="warning" sx={{ mt: 1.5, borderRadius: 2 }}>Some rooms were not fully assigned in previous generation: {unassigned.map((u) => `${u.roomName} ${u.date} ${u.session}`).join(', ')}</Alert> : null}
             </Paper>
           )}
@@ -1258,11 +1689,61 @@ export default function ExaminationInvigilatorsPage() {
             {wizardStep < steps.length - 1 ? (
               <Button variant="contained" disabled={!canNext} onClick={() => setWizardStep((s) => s + 1)} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, px: 2.5 }}>Continue</Button>
             ) : (
-              <Button variant="contained" disabled={!canNext || generating} onClick={submitGenerate} startIcon={generating ? <CircularProgress size={16} color="inherit" /> : undefined} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, px: 2.5 }}>
-                {generating ? 'Generating...' : 'Generate Assignments'}
+              <Button variant="contained" disabled={!canNext || generating || staffingPreviewPending || (!staffingPreviewCurrent && !staffingErrorCurrent)} onClick={submitGenerate} startIcon={generating ? <CircularProgress size={16} color="inherit" /> : undefined} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 2, px: 2.5 }}>
+                {generating ? (regenMode ? 'Regenerating...' : 'Generating...') : (regenMode ? 'Regenerate Assignments' : 'Generate Assignments')}
               </Button>
             )}
           </Stack>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={regenHistoryOpen} onClose={() => setRegenHistoryOpen(false)} fullWidth maxWidth="md" PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
+        <DialogTitle sx={{ px: 3, py: 2.25, borderBottom: '1px solid #e2e8f0', bgcolor: '#fff' }}>
+          <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '1.1rem' }}>Invigilator Regeneration History</Typography>
+          <Typography sx={{ fontSize: '0.8rem', color: '#64748b', mt: 0.25 }}>Track who regenerated assignments, when, and what changed.</Typography>
+        </DialogTitle>
+        <DialogContent sx={{ px: 3, py: 2.5, bgcolor: '#f8fafc' }}>
+          {regenHistoryLoading ? <Box sx={{ py: 4, display: 'grid', placeItems: 'center' }}><CircularProgress size={24} /></Box> : null}
+          {!regenHistoryLoading && !regenHistory.length ? <Alert severity="info">No regeneration history found for the selected scope.</Alert> : null}
+          <Stack spacing={1.25}>
+            {regenHistory.map((h) => (
+              <Paper key={h.id} variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#fff' }}>
+                <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" spacing={1}>
+                  <Box>
+                    <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '0.9rem' }}>{h.examinationTypeName || 'Examination'} · {h.academicYear || ''} {h.term || ''}</Typography>
+                    <Typography sx={{ fontSize: '0.76rem', color: '#64748b' }}>{new Date(h.createdAt).toLocaleString()} · {h.performedByName || 'Administrator'}</Typography>
+                  </Box>
+                  <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                    <Chip size="small" label={`${h.selectedTeachers} selected`} />
+                    <Chip size="small" label={`${h.totalRooms} rooms`} />
+                    <Chip size="small" label={`${h.changedRoomCount || 0} changed`} variant="outlined" />
+                    {h.summary?.created != null ? <Chip size="small" label={`${h.summary.created} assigned`} variant="outlined" color="success" /> : null}
+                    {h.summary?.completedSessions ? <Chip size="small" label={`${h.summary.completedSessions} completed kept`} variant="outlined" /> : null}
+                    <Chip size="small" label={`${h.unassignedRooms} unassigned`} color={h.unassignedRooms ? 'warning' : 'success'} variant="outlined" />
+                  </Stack>
+                </Stack>
+                <Typography sx={{ fontSize: '0.76rem', color: '#334155', mt: 1 }}>
+                  Lists: {Array.isArray(h.examinationListNames) ? h.examinationListNames.join(', ') : (Array.isArray(h.examinationListIds) ? h.examinationListIds.join(', ') : '—')}
+                </Typography>
+                <Typography sx={{ fontSize: '0.76rem', color: '#334155', mt: 0.25 }}>
+                  Added teachers: {Array.isArray(h.addedTeacherIds) ? h.addedTeacherIds.length : 0} · Removed: {Array.isArray(h.removedTeacherIds) ? h.removedTeacherIds.length : 0} · Changed assignment records: {h.changedRoomCount || 0}
+                </Typography>
+                {Array.isArray(h.addedTeacherIds) && h.addedTeacherIds.length ? (
+                  <Typography sx={{ fontSize: '0.72rem', color: '#047857', mt: 0.25 }}>
+                    Added: {(h.newTeacherNames || []).filter((_, i) => (h.addedTeacherIds || []).includes(h.newTeacherIds?.[i] || '')).slice(0, 6).join(', ') || `${h.addedTeacherIds.length} teacher(s)`}
+                  </Typography>
+                ) : null}
+                {Array.isArray(h.removedTeacherIds) && h.removedTeacherIds.length ? (
+                  <Typography sx={{ fontSize: '0.72rem', color: '#b91c1c', mt: 0.25 }}>
+                    Removed: {(h.previousTeacherNames || []).filter((_, i) => (h.removedTeacherIds || []).includes(h.previousTeacherIds?.[i] || '')).slice(0, 6).join(', ') || `${h.removedTeacherIds.length} teacher(s)`}
+                  </Typography>
+                ) : null}
+              </Paper>
+            ))}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2, borderTop: '1px solid #e2e8f0', bgcolor: '#fff' }}>
+          <Button onClick={() => setRegenHistoryOpen(false)} sx={{ textTransform: 'none' }}>Close</Button>
         </DialogActions>
       </Dialog>
 

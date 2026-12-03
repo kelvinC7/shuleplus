@@ -1,5 +1,5 @@
 // @ts-nocheck - MUI9 Stack/TextField overload typing; runtime-correct
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -77,17 +77,20 @@ function StatCard({ label, value, icon, tone }: { label: string; value: number |
 export default function ExaminationRoomSummaryTab({
   examTypes = [],
   lists = [],
+  selectedExamTypeId = '',
+  selectedListId = '',
 }: {
   examTypes?: Array<{ id: string; name: string; academicYear: string; term: string }>;
   lists?: Array<{ id: string; listCode?: string | null; examinationName?: string | null; examinationTypeId?: string | null; academicYear: string; term: string }>;
+  selectedExamTypeId?: string;
+  selectedListId?: string;
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [data, setData] = useState<ExaminationRoomSummary | null>(null);
+  const [dataScope, setDataScope] = useState('');
   const [viewMode, setViewMode] = useState<'room' | 'teacher'>('room');
 
-  const [examinationTypeId, setExaminationTypeId] = useState('');
-  const [examinationListId, setExaminationListId] = useState('');
   const [academicYear, setAcademicYear] = useState('');
   const [term, setTerm] = useState('');
   const [classFilter, setClassFilter] = useState('');
@@ -95,65 +98,89 @@ export default function ExaminationRoomSummaryTab({
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [statusFilter, setStatusFilter] = useState<'' | 'ASSIGNED' | 'UNASSIGNED' | 'CONFLICT'>('');
+  const requestSequence = useRef(0);
+  const scopeKey = `${selectedExamTypeId}|${selectedListId}`;
+  const scopedData = dataScope === scopeKey ? data : null;
 
   const academicYears = useMemo(
-    () => [...new Set([...examTypes.map((t) => t.academicYear), ...lists.map((l) => l.academicYear)].filter(Boolean))].sort(),
-    [examTypes, lists],
+    () => [...new Set((scopedData?.lists || []).map((list) => list.academicYear).filter(Boolean))].sort(),
+    [scopedData?.lists],
   );
   const terms = useMemo(
-    () => [...new Set([...examTypes.map((t) => t.term), ...lists.map((l) => l.term)].filter(Boolean))].sort(),
-    [examTypes, lists],
+    () => [...new Set((scopedData?.lists || []).map((list) => list.term).filter(Boolean))].sort(),
+    [scopedData?.lists],
   );
+  const selectedList = lists.find((list) => list.id === selectedListId) || scopedData?.lists.find((list) => list.id === selectedListId);
+  const selectedTypeId = selectedExamTypeId || selectedList?.examinationTypeId || '';
+  const selectedType = examTypes.find((type) => type.id === selectedTypeId);
+  const hasScope = Boolean(selectedExamTypeId || selectedListId);
+  const selectedListLabel = selectedList
+    ? [selectedList.listCode, selectedList.examinationName].filter(Boolean).join(' · ')
+    : '';
+  const reportScope = [
+    selectedType?.name,
+    selectedListLabel,
+    academicYear,
+    term,
+    fromDate && toDate ? `${fromDate} → ${toDate}` : fromDate || toDate,
+  ].filter(Boolean).join('  •  ');
 
-  // Lists that belong to the selected examination type / year / term.
-  const listOptions = useMemo(() => {
-    const map = new Map<string, any>();
-    for (const l of [...lists, ...(data?.lists || [])]) if (l?.id && !map.has(l.id)) map.set(l.id, l);
-    return [...map.values()]
-      .filter((l: any) => {
-        if (examinationTypeId && l.examinationTypeId && l.examinationTypeId !== examinationTypeId) return false;
-        if (examinationTypeId && !l.examinationTypeId) return false;
-        if (academicYear && l.academicYear !== academicYear) return false;
-        if (term && l.term !== term) return false;
-        return true;
-      })
-      .sort((a: any, b: any) => String(a.examinationName || a.listCode || '').localeCompare(String(b.examinationName || b.listCode || '')));
-  }, [lists, data, examinationTypeId, academicYear, term]);
+  async function load(overrides: Partial<{ academicYear: string; term: string; classId: string; roomId: string; fromDate: string; toDate: string }> = {}) {
+    const requestId = ++requestSequence.current;
+    if (!hasScope) {
+      setLoading(false);
+      setError('');
+      setData(null);
+      setDataScope('');
+      return;
+    }
 
-  async function load() {
+    const filters = { academicYear, term, classId: classFilter, roomId, fromDate, toDate, ...overrides };
     setLoading(true);
     setError('');
     try {
       const res = await getExaminationRoomSummary({
-        examinationListId: examinationListId || undefined,
-        examinationTypeId: examinationTypeId || undefined,
-        academicYear: academicYear || undefined,
-        term: term || undefined,
-        classId: classFilter || undefined,
-        roomId: roomId || undefined,
-        fromDate: fromDate || undefined,
-        toDate: toDate || undefined,
+        examinationListId: selectedListId || undefined,
+        examinationTypeId: selectedExamTypeId || undefined,
+        academicYear: filters.academicYear || undefined,
+        term: filters.term || undefined,
+        classId: filters.classId || undefined,
+        roomId: filters.roomId || undefined,
+        fromDate: filters.fromDate || undefined,
+        toDate: filters.toDate || undefined,
       });
-      setData(res);
+      if (requestId === requestSequence.current) {
+        setData(res);
+        setDataScope(scopeKey);
+      }
     } catch (e: any) {
-      setError(e?.response?.data?.message || e?.message || 'Failed to load room summary');
-      setData(null);
+      if (requestId === requestSequence.current) {
+        setError(e?.response?.data?.message || e?.message || 'Failed to load room summary');
+        setData(null);
+        setDataScope('');
+      }
     } finally {
-      setLoading(false);
+      if (requestId === requestSequence.current) setLoading(false);
     }
   }
 
-  useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => {
+    // Fetching a new scope is an async external synchronization.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+    return () => { requestSequence.current += 1; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedExamTypeId, selectedListId]);
 
   const rows = useMemo(() => {
-    const all = data?.rows || [];
+    const all = scopedData?.rows || [];
     if (!statusFilter) return all;
     if (statusFilter === 'ASSIGNED') return all.filter((r) => r.status === 'ASSIGNED');
     if (statusFilter === 'UNASSIGNED') return all.filter((r) => r.status === 'UNASSIGNED');
     return all.filter((r) => r.hasConflict);
-  }, [data, statusFilter]);
+  }, [scopedData, statusFilter]);
 
-  const stats = data?.stats;
+  const stats = scopedData?.stats;
 
   // Teacher-centric matrix: each teacher with every room they cover per date/session.
   const teacherColumns = useMemo(() => {
@@ -195,8 +222,7 @@ export default function ExaminationRoomSummaryTab({
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.text(
-      [examinationTypeId ? examTypes.find((t) => t.id === examinationTypeId)?.name : '', academicYear, term, fromDate && toDate ? `${fromDate} → ${toDate}` : fromDate || toDate]
-        .filter(Boolean).join('  •  ') || 'All examinations',
+      reportScope || 'No examination selected',
       margin, 43,
     );
     doc.text(`${teacherMatrix.length} teachers  •  ${teacherColumns.length} sessions`, margin, 56);
@@ -230,7 +256,7 @@ export default function ExaminationRoomSummaryTab({
         doc.text(`Page ${d.pageNumber}`, pageWidth - margin, pageHeight - 15, { align: 'right' });
       },
     });
-    const safe = ['teacher-assignments', academicYear, term].filter(Boolean).join('-').replace(/[^a-z0-9_-]+/gi, '_');
+    const safe = ['teacher-assignments', selectedTypeId, selectedListId, academicYear, term].filter(Boolean).join('-').replace(/[^a-z0-9_-]+/gi, '_');
     doc.save(`examination-${safe || 'teacher-assignments'}.pdf`);
   }
 
@@ -239,11 +265,6 @@ export default function ExaminationRoomSummaryTab({
     const body = teacherMatrix.map((t) => [t.teacherName, ...teacherColumns.map((c: any) => (t.cells.get(c.key) || []).join('; ') || '')]);
     downloadCsv(`examination-teacher-assignments-${Date.now()}.csv`, [head, ...body]);
   }
-
-  useEffect(() => {
-    if (examinationListId && !listOptions.some((l: any) => l.id === examinationListId)) setExaminationListId('');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listOptions]);
 
   function exportPdf() {
     if (!rows.length) return;
@@ -259,8 +280,7 @@ export default function ExaminationRoomSummaryTab({
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.text(
-      [examinationTypeId ? examTypes.find((t) => t.id === examinationTypeId)?.name : '', academicYear, term, fromDate && toDate ? `${fromDate} → ${toDate}` : fromDate || toDate]
-        .filter(Boolean).join('  •  ') || 'All examinations',
+      reportScope || 'No examination selected',
       margin, 46,
     );
     doc.text(`${rows.length} room-session rows`, margin, 60);
@@ -298,7 +318,7 @@ export default function ExaminationRoomSummaryTab({
         doc.text(`Page ${d.pageNumber}`, pageWidth - margin, pageHeight - 15, { align: 'right' });
       },
     });
-    const safe = ['room-summary', academicYear, term].filter(Boolean).join('-').replace(/[^a-z0-9_-]+/gi, '_');
+    const safe = ['room-summary', selectedTypeId, selectedListId, academicYear, term].filter(Boolean).join('-').replace(/[^a-z0-9_-]+/gi, '_');
     doc.save(`examination-${safe || 'room-summary'}.pdf`);
   }
 
@@ -326,8 +346,12 @@ export default function ExaminationRoomSummaryTab({
           <Box>
             <Typography sx={{ fontWeight: 800, color: NAVY }}>Room Summary</Typography>
             <Typography sx={{ fontSize: '0.8rem', color: '#64748b' }}>
-              Every room, session, class and invigilator across the examination period. Unassigned rooms and overlapping invigilators are flagged.
+              Room and teacher views are limited to the examination type or list selected above. Unassigned rooms and overlapping invigilators are flagged.
             </Typography>
+            <Stack direction="row" spacing={0.75} sx={{ mt: 1 }} flexWrap="wrap" useFlexGap>
+              {selectedType ? <Chip size="small" color="primary" variant="outlined" label={selectedType.name} /> : null}
+              {selectedListLabel ? <Chip size="small" color="primary" variant="outlined" label={selectedListLabel} /> : null}
+            </Stack>
           </Box>
           <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
             <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon />} disabled={viewMode === 'teacher' ? !teacherMatrix.length : !rows.length} onClick={viewMode === 'teacher' ? exportTeacherPdf : exportPdf} sx={{ textTransform: 'none', borderRadius: 1.5, fontWeight: 700, bgcolor: '#fff' }}>PDF</Button>
@@ -340,69 +364,75 @@ export default function ExaminationRoomSummaryTab({
           <Tab value="teacher" label="By Teacher" />
         </Tabs>
 
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(3, 1fr)' }, gap: 1.25, mt: 1.5 }}>
-          <FormControl size="small" fullWidth>
-            <InputLabel>Examination Type</InputLabel>
-            <Select label="Examination Type" value={examinationTypeId} onChange={(e) => { setExaminationTypeId(e.target.value); setExaminationListId(''); }} sx={{ bgcolor: '#fff' }}>
-              <MenuItem value="">All types</MenuItem>
-              {examTypes.map((t) => <MenuItem key={t.id} value={t.id}>{t.name}</MenuItem>)}
-            </Select>
-          </FormControl>
-          <FormControl size="small" fullWidth>
-            <InputLabel>Examination List</InputLabel>
-            <Select label="Examination List" value={examinationListId} onChange={(e) => setExaminationListId(e.target.value)} sx={{ bgcolor: '#fff' }}>
-              <MenuItem value="">All lists</MenuItem>
-              {listOptions.map((l: any) => (
-                <MenuItem key={l.id} value={l.id}>
-                  {[l.examinationName || l.listCode, l.listCode, l.academicYear, l.term].filter(Boolean).join(' · ')}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          <FormControl size="small" fullWidth>
-            <InputLabel>Academic Year</InputLabel>
-            <Select label="Academic Year" value={academicYear} onChange={(e) => setAcademicYear(e.target.value)} sx={{ bgcolor: '#fff' }}>
-              <MenuItem value="">All years</MenuItem>
-              {academicYears.map((y) => <MenuItem key={y} value={y}>{y}</MenuItem>)}
-            </Select>
-          </FormControl>
-          <FormControl size="small" fullWidth>
-            <InputLabel>Term</InputLabel>
-            <Select label="Term" value={term} onChange={(e) => setTerm(e.target.value)} sx={{ bgcolor: '#fff' }}>
-              <MenuItem value="">All terms</MenuItem>
-              {terms.map((t) => <MenuItem key={t} value={t}>{t}</MenuItem>)}
-            </Select>
-          </FormControl>
-          <FormControl size="small" fullWidth>
-            <InputLabel>Class</InputLabel>
-            <Select label="Class" value={classFilter} onChange={(e) => setClassFilter(e.target.value)} sx={{ bgcolor: '#fff' }}>
-              <MenuItem value="">All classes</MenuItem>
-              {(data?.classes || []).map((c) => <MenuItem key={c} value={c}>{c}</MenuItem>)}
-            </Select>
-          </FormControl>
-          <FormControl size="small" fullWidth>
-            <InputLabel>Room</InputLabel>
-            <Select label="Room" value={roomId} onChange={(e) => setRoomId(e.target.value)} sx={{ bgcolor: '#fff' }}>
-              <MenuItem value="">All rooms</MenuItem>
-              {(data?.rooms || []).map((r) => <MenuItem key={r.id} value={r.id}>{r.roomName}{r.roomNumber ? ` (${r.roomNumber})` : ''}</MenuItem>)}
-            </Select>
-          </FormControl>
-          <TextField size="small" type="date" label="From" value={fromDate} onChange={(e) => setFromDate(e.target.value)} InputLabelProps={{ shrink: true }} sx={{ bgcolor: '#fff' }} />
-          <TextField size="small" type="date" label="To" value={toDate} onChange={(e) => setToDate(e.target.value)} InputLabelProps={{ shrink: true }} sx={{ bgcolor: '#fff' }} />
-          <FormControl size="small" fullWidth>
-            <InputLabel>Status</InputLabel>
-            <Select label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as any)} sx={{ bgcolor: '#fff' }}>
-              <MenuItem value="">All statuses</MenuItem>
-              <MenuItem value="ASSIGNED">Assigned</MenuItem>
-              <MenuItem value="UNASSIGNED">Unassigned</MenuItem>
-              <MenuItem value="CONFLICT">Conflicts only</MenuItem>
-            </Select>
-          </FormControl>
-        </Box>
-        <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
-          <Button size="small" variant="contained" onClick={() => void load()} disabled={loading} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 1.5, fontWeight: 700 }}>Apply Filters</Button>
-          <Button size="small" variant="text" onClick={() => { setExaminationTypeId(''); setExaminationListId(''); setAcademicYear(''); setTerm(''); setClassFilter(''); setRoomId(''); setFromDate(''); setToDate(''); setStatusFilter(''); setTimeout(() => void load(), 0); }} sx={{ textTransform: 'none', color: '#475569' }}>Reset</Button>
-        </Stack>
+        {!hasScope ? (
+          <Alert severity="info" sx={{ mt: 1.5, borderRadius: 2 }}>
+            Select an examination type or examination list above to load a scoped room summary.
+          </Alert>
+        ) : (
+          <>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(3, 1fr)' }, gap: 1.25, mt: 1.5 }}>
+              <FormControl size="small" fullWidth>
+                <InputLabel>Academic Year</InputLabel>
+                <Select label="Academic Year" value={academicYear} onChange={(e) => setAcademicYear(e.target.value)} sx={{ bgcolor: '#fff' }}>
+                  <MenuItem value="">Any year</MenuItem>
+                  {academicYears.map((y) => <MenuItem key={y} value={y}>{y}</MenuItem>)}
+                </Select>
+              </FormControl>
+              <FormControl size="small" fullWidth>
+                <InputLabel>Term</InputLabel>
+                <Select label="Term" value={term} onChange={(e) => setTerm(e.target.value)} sx={{ bgcolor: '#fff' }}>
+                  <MenuItem value="">Any term</MenuItem>
+                  {terms.map((t) => <MenuItem key={t} value={t}>{t}</MenuItem>)}
+                </Select>
+              </FormControl>
+              <FormControl size="small" fullWidth>
+                <InputLabel>Class</InputLabel>
+                <Select label="Class" value={classFilter} onChange={(e) => setClassFilter(e.target.value)} sx={{ bgcolor: '#fff' }}>
+                  <MenuItem value="">Any class</MenuItem>
+                  {(scopedData?.classes || []).map((c) => <MenuItem key={c} value={c}>{c}</MenuItem>)}
+                </Select>
+              </FormControl>
+              <FormControl size="small" fullWidth>
+                <InputLabel>Room</InputLabel>
+                <Select label="Room" value={roomId} onChange={(e) => setRoomId(e.target.value)} sx={{ bgcolor: '#fff' }}>
+                  <MenuItem value="">Any room</MenuItem>
+                  {(scopedData?.rooms || []).map((r) => <MenuItem key={r.id} value={r.id}>{r.roomName}{r.roomNumber ? ` (${r.roomNumber})` : ''}</MenuItem>)}
+                </Select>
+              </FormControl>
+              <TextField size="small" type="date" label="From" value={fromDate} onChange={(e) => setFromDate(e.target.value)} InputLabelProps={{ shrink: true }} sx={{ bgcolor: '#fff' }} />
+              <TextField size="small" type="date" label="To" value={toDate} onChange={(e) => setToDate(e.target.value)} InputLabelProps={{ shrink: true }} sx={{ bgcolor: '#fff' }} />
+              <FormControl size="small" fullWidth>
+                <InputLabel>Status</InputLabel>
+                <Select label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as any)} sx={{ bgcolor: '#fff' }}>
+                  <MenuItem value="">Any status</MenuItem>
+                  <MenuItem value="ASSIGNED">Assigned</MenuItem>
+                  <MenuItem value="UNASSIGNED">Unassigned</MenuItem>
+                  <MenuItem value="CONFLICT">Conflicts only</MenuItem>
+                </Select>
+              </FormControl>
+            </Box>
+            <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
+              <Button size="small" variant="contained" onClick={() => void load()} disabled={loading} sx={{ textTransform: 'none', bgcolor: NAVY, borderRadius: 1.5, fontWeight: 700 }}>Apply Filters</Button>
+              <Button
+                size="small"
+                variant="text"
+                onClick={() => {
+                  setAcademicYear('');
+                  setTerm('');
+                  setClassFilter('');
+                  setRoomId('');
+                  setFromDate('');
+                  setToDate('');
+                  setStatusFilter('');
+                  void load({ academicYear: '', term: '', classId: '', roomId: '', fromDate: '', toDate: '' });
+                }}
+                sx={{ textTransform: 'none', color: '#475569' }}
+              >
+                Reset filters
+              </Button>
+            </Stack>
+          </>
+        )}
       </Paper>
 
       {loading ? <Box sx={{ py: 5, display: 'grid', placeItems: 'center' }}><CircularProgress /></Box> : null}
@@ -418,8 +448,8 @@ export default function ExaminationRoomSummaryTab({
         </Stack>
       ) : null}
 
-      {viewMode === 'room' && !loading && !rows.length ? <Alert severity="info">No room-session rows match the selected filters.</Alert> : null}
-      {viewMode === 'teacher' && !loading && !teacherMatrix.length ? <Alert severity="info">No teacher assignments match the selected filters.</Alert> : null}
+      {hasScope && scopedData && viewMode === 'room' && !loading && !rows.length ? <Alert severity="info">No room-session rows match the selected filters.</Alert> : null}
+      {hasScope && scopedData && viewMode === 'teacher' && !loading && !teacherMatrix.length ? <Alert severity="info">No teacher assignments match the selected filters.</Alert> : null}
 
       {viewMode === 'room' && rows.length ? (
         <Paper elevation={0} sx={{ border: '1px solid #e2e8f0', borderRadius: 3, overflow: 'hidden' }}>
@@ -530,11 +560,11 @@ export default function ExaminationRoomSummaryTab({
         </Paper>
       ) : null}
 
-      {data?.conflicts?.length ? (
+      {scopedData?.conflicts?.length ? (
         <Paper elevation={0} sx={{ p: 2, border: '1px solid #fed7aa', borderRadius: 3, bgcolor: '#fff7ed' }}>
           <Typography sx={{ fontWeight: 800, color: '#9a3412', mb: 1 }}>Overlapping Invigilators</Typography>
           <Stack spacing={0.75}>
-            {data.conflicts.map((c, i) => (
+            {scopedData.conflicts.map((c, i) => (
               <Typography key={i} sx={{ fontSize: '0.8rem', color: '#7c2d12' }}>
                 <b>{c.teacherName}</b> — {fmtDate(c.date)} ({c.sessionCode}) in rooms {c.rooms.join(' and ')}
               </Typography>

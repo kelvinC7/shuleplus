@@ -1647,6 +1647,40 @@ model ExaminationInvigilatorAssignment {
   @@map("examination_invigilator_assignments")
 }
 
+model ExaminationInvigilatorRegenerationLog {
+  id                   String   @id @default(uuid())
+  organizationId       String   @map("organization_id")
+  examinationTypeId    String?  @map("examination_type_id")
+  examinationTypeName  String?  @map("examination_type_name")
+  examinationListIds   Json     @map("examination_list_ids")
+  examinationListNames Json?    @map("examination_list_names")
+  academicYear         String?  @map("academic_year")
+  term                 String?
+  performedByUserId    String?  @map("performed_by_user_id")
+  performedByName      String?  @map("performed_by_name")
+  selectedTeacherIds   Json     @map("selected_teacher_ids")
+  selectedTeacherNames Json?    @map("selected_teacher_names")
+  previousTeacherIds   Json?    @map("previous_teacher_ids")
+  previousTeacherNames Json?    @map("previous_teacher_names")
+  newTeacherIds        Json?    @map("new_teacher_ids")
+  newTeacherNames      Json?    @map("new_teacher_names")
+  addedTeacherIds      Json?    @map("added_teacher_ids")
+  removedTeacherIds    Json?    @map("removed_teacher_ids")
+  changedRoomCount     Int      @default(0) @map("changed_room_count")
+  totalRooms           Int      @default(0) @map("total_rooms")
+  totalSessions        Int      @default(0) @map("total_sessions")
+  totalExamDates       Int      @default(0) @map("total_exam_dates")
+  selectedTeachers     Int      @default(0) @map("selected_teachers")
+  availableTeachers    Int      @default(0) @map("available_teachers")
+  unassignedRooms      Int      @default(0) @map("unassigned_rooms")
+  summary              Json?
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, examinationTypeId])
+  @@map("examination_invigilator_regeneration_logs")
+}
+
 enum ExaminationAttendanceStatus {
   PRESENT
   ABSENT

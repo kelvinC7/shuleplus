@@ -2,7 +2,7 @@
 -- PostgreSQL database cluster dump
 --
 
-\restrict kyLEtfqbx2k5QLTyOuqS02UYrfCC12EBpze3rPd1cscRlVehfgpB7zywM8K00Xd
+\restrict Y01UbKaVIScEEjNnq10d1KpAqg30ENgK0LvJqUWKA73IMkPycVusaLKjLCdFtiK
 
 SET default_transaction_read_only = off;
 
@@ -21,7 +21,7 @@ ALTER ROLE postgres WITH SUPERUSER INHERIT CREATEROLE CREATEDB LOGIN REPLICATION
 
 
 
-\unrestrict kyLEtfqbx2k5QLTyOuqS02UYrfCC12EBpze3rPd1cscRlVehfgpB7zywM8K00Xd
+\unrestrict Y01UbKaVIScEEjNnq10d1KpAqg30ENgK0LvJqUWKA73IMkPycVusaLKjLCdFtiK
 
 --
 -- PostgreSQL database cluster dump complete

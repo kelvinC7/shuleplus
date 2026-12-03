@@ -1944,6 +1944,7 @@ export type ExaminationInvigilatorCoverageRow = {
   assigned: number;
   status: 'COVERED' | 'MISSING';
   invigilators: Array<{ id: string; teacherUserId: string; teacherName: string }>;
+  completed?: boolean;
 };
 
 export type ExaminationTypeTimetableSummary = {
@@ -1970,7 +1971,7 @@ export type ExaminationInvigilatorsContext = {
   } | null;
 };
 
-export async function getExaminationInvigilatorsContext(params?: { examinationListId?: string; examinationTypeId?: string }) {
+export async function getExaminationInvigilatorsContext(params?: { examinationListId?: string; examinationTypeId?: string; includeTeachers?: boolean }) {
   const res = await api.get('/examination-invigilators/context', { params });
   return res.data.data as ExaminationInvigilatorsContext;
 }
@@ -1997,6 +1998,7 @@ export type ExaminationRoomSummaryRow = {
   classNames: string[];
   invigilators: Array<{ id: string; teacherUserId: string; teacherName: string; teacherEmail?: string | null; status: string; assignmentType: string }>;
   status: 'ASSIGNED' | 'UNASSIGNED';
+  completed?: boolean;
   hasConflict?: boolean;
 };
 
@@ -2098,9 +2100,84 @@ export async function generateExaminationInvigilators(data: {
   defaultPerRoom?: number;
   manual?: { rooms: Array<{ roomId: string; defaultCount?: number; sessions?: Record<string, number> }> };
   replaceExisting?: boolean;
+  ignoreOtherListBookings?: boolean;
 }) {
   const res = await api.post('/examination-invigilators/generate', data);
-  return res.data.data as { created: number; unassigned: Array<{ roomName: string; date: string; session: string; sessionCode?: string; needed: number; assigned: number }>; assignments: ExaminationInvigilatorAssignment[]; generatedLists?: number; failures?: Array<{ examinationListId: string; message: string }> };
+  return res.data.data as { created: number; unassigned: Array<{ roomName: string; date: string; session: string; sessionCode?: string; needed: number; assigned: number; selected?: number; available?: number; busy?: number }>; assignments: ExaminationInvigilatorAssignment[]; generatedLists?: number; failures?: Array<{ examinationListId: string; message: string }>; skippedCompletedSessions?: number; preservedCompletedAssignments?: number; capacity?: { peakRooms: number; shortfall: number; availableTeachers?: number; windows?: number }; classesWithoutTimetable?: string[]; roomsUsingListTimetable?: string[] };
+}
+
+export type InvigilatorStaffingPreview = {
+  selectedTeachers: number;
+  peakRequired: number;
+  peakShortfall: number;
+  limitingWindow: {
+    date: string;
+    time: string;
+    required: number;
+    available: number;
+    busy: number;
+    rooms: string[];
+  } | null;
+};
+
+export type InvigilatorRegenerationContext = {
+  lists: Array<{ id: string; listCode?: string | null; examinationName?: string | null; examinationTypeId?: string | null; examinationTypeName?: string | null; academicYear: string; term: string; roomCount: number }>;
+  teachers: Array<{ id: string; name: string; email?: string | null; active?: boolean; previouslySelected: boolean }>;
+  previouslySelectedTeacherIds: string[];
+  stats: { totalLists: number; totalRooms: number; totalSessions: number; totalExamDates: number; availableTeachers: number; previouslySelectedTeachers: number; completedSessions?: number; peakRoomsPerSession?: number; staffing?: InvigilatorStaffingPreview };
+};
+
+export async function getInvigilatorRegenerationContext(params: {
+  examinationTypeId?: string;
+  examinationListIds?: string[];
+  includeAllTeachers?: boolean;
+  selectedTeacherIds?: string[];
+  defaultPerRoom?: number;
+  mode?: 'AUTO' | 'MANUAL';
+  manualRoomCounts?: Record<string, number>;
+  ignoreOtherListBookings?: boolean;
+}) {
+  const res = await api.get('/examination-invigilators/regeneration-context', {
+    params: {
+      ...params,
+      examinationListIds: params.examinationListIds?.length ? params.examinationListIds.join(',') : undefined,
+      selectedTeacherIds: params.selectedTeacherIds?.length ? params.selectedTeacherIds.join(',') : undefined,
+      manualRoomCounts: params.manualRoomCounts ? JSON.stringify(params.manualRoomCounts) : undefined,
+      ignoreOtherListBookings: params.ignoreOtherListBookings,
+    },
+  });
+  return res.data.data as InvigilatorRegenerationContext;
+}
+
+export type InvigilatorRegenerationLog = {
+  id: string;
+  examinationTypeId?: string | null;
+  examinationTypeName?: string | null;
+  examinationListIds: string[];
+  examinationListNames?: string[] | null;
+  academicYear?: string | null;
+  term?: string | null;
+  performedByName?: string | null;
+  selectedTeachers: number;
+  availableTeachers: number;
+  totalRooms: number;
+  totalSessions: number;
+  totalExamDates: number;
+  unassignedRooms: number;
+  addedTeacherIds?: string[] | null;
+  removedTeacherIds?: string[] | null;
+  previousTeacherIds?: string[] | null;
+  newTeacherIds?: string[] | null;
+  previousTeacherNames?: string[] | null;
+  newTeacherNames?: string[] | null;
+  changedRoomCount: number;
+  summary?: any;
+  createdAt: string;
+};
+
+export async function getInvigilatorRegenerationHistory(params?: { examinationTypeId?: string; examinationListId?: string }) {
+  const res = await api.get('/examination-invigilators/regeneration-history', { params });
+  return res.data.data as InvigilatorRegenerationLog[];
 }
 
 export async function updateExaminationInvigilatorAssignment(id: string, data: { teacherUserId?: string; status?: string; roomId?: string; examDate?: string; session?: ExaminationSessionPeriod; sessionCode?: string }) {
