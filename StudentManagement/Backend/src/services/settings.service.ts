@@ -2,12 +2,30 @@ import { prisma } from '../config/database';
 import { Prisma } from '../generated/prisma';
 import { AppError } from '../middleware/error.middleware';
 import { env } from '../config/env';
+import { fetchIamOrganizationProfile, resolveIamAssetUrl } from '../clients/iam.client';
 import {
   defaultAcademicSettings,
   parseAcademicSettings,
   validateAcademicYear,
   type AcademicSettings,
 } from '../utils/academic-settings';
+
+async function fetchLogoDataUrl(url: string | null): Promise<string | null> {
+  if (!url) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const response = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!response.ok) return null;
+    const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!contentType.startsWith('image/')) return null;
+    const buffer = Buffer.from(await response.arrayBuffer());
+    return `data:${contentType};base64,${buffer.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
 
 async function fetchIamAcademicSettings(organizationId: string): Promise<AcademicSettings | null> {
   const base = env.IAM_API_URL.replace(/\/$/, '');
@@ -90,6 +108,36 @@ export class SettingsService {
       where: { organizationId },
       data: { academicSettings: defaultAcademicSettings() as unknown as Prisma.InputJsonValue },
     });
+  }
+
+  /**
+   * School identity used by printable exports (logo, name, motto/description).
+   * Prefers the live IAM profile and falls back to the local tenant record.
+   */
+  async getSchoolProfile(organizationId: string) {
+    const [tenant, profile] = await Promise.all([
+      prisma.tenant.findUnique({ where: { organizationId } }),
+      fetchIamOrganizationProfile(organizationId).catch(() => null),
+    ]);
+
+    const name = profile?.schoolName?.trim() || tenant?.organizationName || 'School';
+    const description =
+      profile?.description?.trim() || profile?.schoolMotto?.trim() || null;
+    const logoUrl = resolveIamAssetUrl(profile?.logoUrl);
+
+    return {
+      organizationId,
+      name,
+      organizationCode: profile?.organizationCode ?? tenant?.organizationCode ?? null,
+      logoUrl,
+      logoDataUrl: await fetchLogoDataUrl(logoUrl),
+      description,
+      motto: profile?.schoolMotto?.trim() || null,
+      address: profile?.address?.trim() || tenant?.district || null,
+      phone: profile?.phone?.trim() || null,
+      email: profile?.email?.trim() || null,
+      website: profile?.website?.trim() || null,
+    };
   }
 }
 

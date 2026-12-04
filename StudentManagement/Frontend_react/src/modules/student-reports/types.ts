@@ -29,6 +29,16 @@ export type ReportColumnId =
   | 'stream'
   | 'parent'
   | 'phone'
+  | 'fatherName'
+  | 'fatherPhone'
+  | 'motherName'
+  | 'motherPhone'
+  | 'guardianName'
+  | 'guardianPhone'
+  | 'district'
+  | 'sector'
+  | 'cell'
+  | 'village'
   | 'address'
   | 'enrollmentDate'
   | 'status';
@@ -80,6 +90,16 @@ export interface EnrichedStudentRow {
   stream: string;
   parentName: string;
   phone: string;
+  fatherName: string;
+  fatherPhone: string;
+  motherName: string;
+  motherPhone: string;
+  guardianName: string;
+  guardianPhone: string;
+  district: string;
+  sector: string;
+  cell: string;
+  village: string;
   address: string;
   enrollmentDate: string | null;
   academicYear: string;
@@ -98,6 +118,16 @@ export const REPORT_COLUMNS: ReportColumnDef[] = [
   { id: 'stream', label: 'Stream', defaultVisible: true },
   { id: 'parent', label: 'Parent', defaultVisible: true },
   { id: 'phone', label: 'Phone', defaultVisible: true },
+  { id: 'fatherName', label: 'Father Name', defaultVisible: true },
+  { id: 'fatherPhone', label: 'Father Phone', defaultVisible: true },
+  { id: 'motherName', label: 'Mother Name', defaultVisible: true },
+  { id: 'motherPhone', label: 'Mother Phone', defaultVisible: true },
+  { id: 'guardianName', label: 'Guardian Name', defaultVisible: true },
+  { id: 'guardianPhone', label: 'Guardian Phone', defaultVisible: true },
+  { id: 'district', label: 'District', defaultVisible: true },
+  { id: 'sector', label: 'Sector', defaultVisible: true },
+  { id: 'cell', label: 'Cell', defaultVisible: true },
+  { id: 'village', label: 'Village', defaultVisible: true },
   { id: 'address', label: 'Address', defaultVisible: false },
   { id: 'enrollmentDate', label: 'Enrollment Date', defaultVisible: true },
   { id: 'status', label: 'Status', defaultVisible: true },

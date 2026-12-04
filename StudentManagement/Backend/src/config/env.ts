@@ -25,6 +25,8 @@ export const env = {
   PUBLIC_BASE_URL: process.env.PUBLIC_BASE_URL ?? `http://localhost:${process.env.PORT ?? '3052'}`,
   MODULE_SLUG: process.env.MODULE_SLUG ?? 'student-management',
   IAM_API_URL: process.env.IAM_API_URL ?? 'http://localhost:3001/api/v1',
+  /** Public IAM origin used to resolve logo/asset URLs for downloads. */
+  IAM_PUBLIC_ORIGIN: process.env.IAM_PUBLIC_ORIGIN ?? '',
   IAM_DEVELOPER_PORTAL_URL:
     process.env.IAM_DEVELOPER_PORTAL_URL ?? 'http://localhost:3000',
   /** Public API base for OpenAPI servers (production subdomain). */

@@ -24,6 +24,15 @@ export class SettingsController {
     }
   }
 
+  async getSchoolProfile(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const data = await settingsService.getSchoolProfile(req.organizationRef!);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async updateAcademic(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
       const body = academicSettingsSchema.parse(req.body);

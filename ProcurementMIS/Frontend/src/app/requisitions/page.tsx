@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { MainLayout } from '@/layouts/main-layout';
 import { procurementApi } from '@/services/procurement-api';
@@ -196,6 +196,20 @@ function RequisitionItemsPanel({ pr }: { pr: PurchaseRequest }) {
 }
 
 export default function RequisitionsPage() {
+  return (
+    <Suspense
+      fallback={
+        <MainLayout>
+          <PageLoading label="Loading requisitions…" />
+        </MainLayout>
+      }
+    >
+      <RequisitionsPageContent />
+    </Suspense>
+  );
+}
+
+function RequisitionsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const openId = searchParams.get('open');

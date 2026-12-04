@@ -1,5 +1,5 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios';
-import type { AcademicSettings } from '@/types';
+import type { AcademicSettings, SchoolProfile } from '@/types';
 import {
   captureTokenFromUrl,
   clearToken,
@@ -436,4 +436,11 @@ export async function fetchAcademicSettings() {
 export async function updateAcademicSettings(settings: AcademicSettings) {
   const res = await api.put('/settings/academic', settings);
   return res.data.data as AcademicSettings;
+}
+
+export type { SchoolProfile };
+
+export async function fetchSchoolProfile() {
+  const res = await api.get('/settings/school-profile');
+  return res.data.data as SchoolProfile;
 }

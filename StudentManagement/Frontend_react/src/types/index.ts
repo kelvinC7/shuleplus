@@ -30,6 +30,20 @@ export interface AcademicSettings {
   currentTerm: string | null;
 }
 
+export interface SchoolProfile {
+  organizationId: string;
+  name: string;
+  organizationCode: string | null;
+  logoUrl: string | null;
+  logoDataUrl: string | null;
+  description: string | null;
+  motto: string | null;
+  address: string | null;
+  phone: string | null;
+  email: string | null;
+  website: string | null;
+}
+
 export interface ApiCombination {
   id: string;
   organizationId: string;

@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode, type RefObject } from 'react';
+import { Fragment, useMemo, type ReactNode, type RefObject } from 'react';
 import { Box, Typography } from '@mui/material';
 import ReportQrCode from '@/components/ReportQrCode';
 import type { ReportCardDataV2 } from '@/types';
@@ -32,6 +32,21 @@ function scaledMarks(score: number, courseDefault: number, entered: boolean) {
 function defaultDisplay(n: number) {
   if (!Number.isFinite(n) || n <= 0) return NOT_RECORDED;
   return String(Math.round(n * 10) / 10);
+}
+
+function gradeFromLegend(
+  pct: number,
+  legend: Array<{ grade: string; minPercentage: number; maxPercentage: number }>
+): string | null {
+  if (!legend.length || !Number.isFinite(pct) || pct <= 0) return null;
+  const p = Math.round(pct * 100) / 100;
+  const sorted = [...legend].sort((a, b) => b.minPercentage - a.minPercentage);
+  for (const g of sorted) {
+    if (p + 0.001 >= g.minPercentage && p - 0.001 <= g.maxPercentage) return g.grade;
+  }
+  const lowest = sorted[sorted.length - 1];
+  if (lowest && p >= lowest.minPercentage) return lowest.grade;
+  return null;
 }
 
 function classStreamLabel(report: ReportCardDataV2) {
@@ -89,6 +104,7 @@ export default function MidTermStudentReportCard({ report, documentRef, classTea
         displayedMarks,
         displayedDefault: Math.round((s.totalMax ?? courseDefault) * 10) / 10,
         isCore: s.isCore !== false,
+        category: (s.category ?? '').trim(),
       };
     });
     rows.sort((a, b) => {
@@ -97,6 +113,26 @@ export default function MidTermStudentReportCard({ report, documentRef, classTea
     });
     return rows;
   }, [report.subjects]);
+
+  type SubjectRow = (typeof subjectRows)[number];
+
+  const subjectGroups = useMemo(() => {
+    const groups = new Map<string, { category: string; rows: SubjectRow[] }>();
+    const uncategorized: SubjectRow[] = [];
+    for (const row of subjectRows) {
+      const category = row.category;
+      if (!category) {
+        uncategorized.push(row);
+        continue;
+      }
+      const key = category.toUpperCase();
+      if (!groups.has(key)) groups.set(key, { category, rows: [] });
+      groups.get(key)!.rows.push(row);
+    }
+    const out = [...groups.values()];
+    if (uncategorized.length) out.push({ category: '', rows: uncategorized });
+    return out;
+  }, [subjectRows]);
 
   const footerStats = useMemo(() => {
     const included = subjectRows.filter((r) =>
@@ -119,6 +155,24 @@ export default function MidTermStudentReportCard({ report, documentRef, classTea
   const classTeacherComment = report.comments?.classTeacher?.trim();
   const headTeacherComment = report.comments?.headTeacher?.trim();
   const gradingLegend = report.gradingLegend ?? [];
+
+  function categorySubtotal(group: { category: string; rows: SubjectRow[] }) {
+    const included = group.rows.filter((r) =>
+      r.assessedInReportPeriod === true ||
+      (r.assessedInReportPeriod == null && r.entered)
+    );
+    const earned = Math.round(included.reduce((n, r) => n + (r.entered ? r.displayedMarks : 0), 0) * 10) / 10;
+    const possible = Math.round(included.reduce((n, r) => n + r.displayedDefault, 0) * 10) / 10;
+    const pct = possible > 0 ? Math.round((earned / possible) * 10000) / 100 : null;
+    const grade = pct != null ? gradeFromLegend(pct, gradingLegend) ?? NOT_RECORDED : NOT_RECORDED;
+    return {
+      earned,
+      possible,
+      pct,
+      grade,
+      display: possible > 0 ? defaultDisplay(earned) : NOT_RECORDED,
+    };
+  }
 
   const dob = fmtDate(report.student?.dateOfBirth);
   const teacher = classTeacherName?.trim();
@@ -293,6 +347,26 @@ export default function MidTermStudentReportCard({ report, documentRef, classTea
                   borderTop: '1px solid #cbd5e1',
                   borderBottom: 'none',
                 },
+                '& .section-row td': {
+                  bgcolor: '#eef2f8',
+                  color: NAVY,
+                  fontWeight: 800,
+                  fontSize: '0.625rem',
+                  letterSpacing: '0.07em',
+                  textTransform: 'uppercase',
+                  borderTop: '1px solid #cbd5e1',
+                  borderBottom: '1px solid #dbe3ec',
+                  py: 0.55,
+                },
+                '& .subtotal-row td': {
+                  bgcolor: '#f8fafc',
+                  color: '#334155',
+                  fontWeight: 800,
+                  fontSize: '0.6875rem',
+                  borderTop: '1px dashed #cbd5e1',
+                  borderBottom: '1px solid #e2e8f0',
+                  py: 0.45,
+                },
               }}
             >
               <thead>
@@ -304,16 +378,43 @@ export default function MidTermStudentReportCard({ report, documentRef, classTea
                 </tr>
               </thead>
               <tbody>
-                {subjectRows.map((r) => (
-                  <tr key={r.id}>
-                    <td style={{ fontWeight: 700, color: NAVY }}>{r.subject}</td>
-                    <td style={{ textAlign: 'center', fontWeight: 700, color: '#475569' }}>{r.defaultLabel}</td>
-                    <td style={{ textAlign: 'center', fontWeight: 800, color: r.entered ? NAVY : '#94a3b8' }}>{r.scaled}</td>
-                    <td style={{ textAlign: 'center', fontWeight: 800, color: r.entered ? NAVY : '#94a3b8' }}>
-                      {r.entered && r.grade !== NOT_RECORDED ? r.grade : NOT_RECORDED}
-                    </td>
-                  </tr>
-                ))}
+                {subjectGroups.map((group) => {
+                  const subtotal = categorySubtotal(group);
+                  return (
+                    <Fragment key={group.category || '__uncategorized'}>
+                      {group.category ? (
+                        <tr className="section-row">
+                          <td colSpan={4} style={{ textAlign: 'left' }}>
+                            {group.category}
+                          </td>
+                        </tr>
+                      ) : null}
+                      {group.rows.map((r) => (
+                        <tr key={r.id}>
+                          <td style={{ fontWeight: 700, color: NAVY }}>{r.subject}</td>
+                          <td style={{ textAlign: 'center', fontWeight: 700, color: '#475569' }}>{r.defaultLabel}</td>
+                          <td style={{ textAlign: 'center', fontWeight: 800, color: r.entered ? NAVY : '#94a3b8' }}>{r.scaled}</td>
+                          <td style={{ textAlign: 'center', fontWeight: 800, color: r.entered ? NAVY : '#94a3b8' }}>
+                            {r.entered && r.grade !== NOT_RECORDED ? r.grade : NOT_RECORDED}
+                          </td>
+                        </tr>
+                      ))}
+                      {group.category ? (
+                        <tr className="subtotal-row">
+                          <td style={{ textAlign: 'left' }}>
+                            {group.category} total
+                            {subtotal.pct != null ? ` · ${subtotal.pct.toFixed(2)}%` : ''}
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            {subtotal.possible > 0 ? defaultDisplay(subtotal.possible) : NOT_RECORDED}
+                          </td>
+                          <td style={{ textAlign: 'center' }}>{subtotal.display}</td>
+                          <td style={{ textAlign: 'center' }}>{subtotal.grade}</td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
               </tbody>
               <tfoot>
                 <tr>

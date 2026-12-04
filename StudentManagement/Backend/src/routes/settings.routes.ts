@@ -9,5 +9,6 @@ router.use(authenticate, requireModuleLicense, requireTenant);
 
 router.get('/academic', (req, res, next) => settingsController.getAcademic(req, res, next));
 router.put('/academic', (req, res, next) => settingsController.updateAcademic(req, res, next));
+router.get('/school-profile', (req, res, next) => settingsController.getSchoolProfile(req, res, next));
 
 export default router;

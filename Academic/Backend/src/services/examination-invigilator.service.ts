@@ -542,7 +542,7 @@ export class ExaminationInvigilatorService {
     manualRoomCounts?: Record<string, number>;
     ignoreOtherListBookings?: boolean;
   }) {
-    const listWhere: any = { organizationId };
+    const listWhere: any = { organizationId, rooms: { some: {} } };
     const ids = [...new Set((query.examinationListIds || []).filter(Boolean))];
     if (ids.length) {
       listWhere.id = { in: ids };
@@ -1471,8 +1471,24 @@ export class ExaminationInvigilatorService {
   }) {
     const ids = [...new Set(listIds.filter(Boolean))];
     if (!ids.length) throw new AppError(400, 'No examination lists selected');
-    const valid = await prisma.examinationList.findMany({ where: { organizationId, id: { in: ids } }, select: { id: true } });
-    if (valid.length !== ids.length) throw new AppError(404, 'One or more selected examination lists were not found');
+    const scopeWhere: any = { organizationId, id: { in: ids } };
+    if (body.examinationTypeId) {
+      scopeWhere.AND = [{
+        OR: [
+          { examinationTypeId: body.examinationTypeId },
+          { examinationTimetable: { examinationTypeId: body.examinationTypeId } },
+        ],
+      }];
+    }
+    const valid = await prisma.examinationList.findMany({
+      where: scopeWhere,
+      select: { id: true, rooms: { select: { id: true } } },
+    });
+    if (valid.length !== ids.length) throw new AppError(404, 'One or more selected examination lists were not found in the selected examination type');
+    // Only lists that actually contain rooms can receive invigilators; never
+    // fall back to other lists just because a selected one is empty.
+    const withRooms = valid.filter((l) => l.rooms.length > 0);
+    if (!withRooms.length) throw new AppError(400, 'The selected examination lists have no rooms to invigilate');
     let created = 0;
     let success = 0;
     let skippedCompletedSessions = 0;
@@ -1485,7 +1501,7 @@ export class ExaminationInvigilatorService {
     const roomsUsingListTimetable = new Set<string>();
     const failures: Array<{ examinationListId: string; message: string }> = [];
     const generatedIds = new Set<string>();
-    const orderedIds = valid.map((l) => l.id);
+    const orderedIds = withRooms.map((l) => l.id);
     for (const id of orderedIds) {
       try {
         // Later lists in this batch still hold their old assignments. Those
@@ -1540,8 +1556,18 @@ export class ExaminationInvigilatorService {
       return this.generateForLists(organizationId, body.examinationListIds, body);
     }
     if (body.examinationTypeId && !body.examinationListId) {
-      const lists = await prisma.examinationList.findMany({ where: { organizationId, examinationTypeId: body.examinationTypeId }, select: { id: true } });
-      if (!lists.length) throw new AppError(400, 'No examination lists found for the selected examination type');
+      const lists = await prisma.examinationList.findMany({
+        where: {
+          organizationId,
+          rooms: { some: {} },
+          OR: [
+            { examinationTypeId: body.examinationTypeId },
+            { examinationTimetable: { examinationTypeId: body.examinationTypeId } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!lists.length) throw new AppError(400, 'No examination lists with rooms found for the selected examination type');
       return this.generateForLists(organizationId, lists.map((l) => l.id), body);
     }
     if (!body.examinationListId) throw new AppError(400, 'examinationListId or examinationTypeId is required');

@@ -1,6 +1,12 @@
-import * as XLSX from 'xlsx';
+import type { SchoolProfile } from '@/types';
 import type { EnrichedStudentRow } from './types';
-import { exportRowsToCsv } from './utils';
+import { exportRowsToCsv, getExportValue } from './utils';
+
+export interface StudentExportOptions {
+  school?: SchoolProfile | null;
+  academicYear?: string;
+  term?: string;
+}
 
 export function downloadBlob(content: BlobPart, filename: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -12,93 +18,424 @@ export function downloadBlob(content: BlobPart, filename: string, mime: string) 
   URL.revokeObjectURL(url);
 }
 
-export function exportStudentRows(
+function safeFileName(value: string): string {
+  return value
+    .replace(/[^a-z0-9]+/gi, '-')
+    .replace(/^-|-$/g, '')
+    .toLowerCase();
+}
+
+function stamp(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function formatGenerated(date = new Date()): string {
+  return date.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function csvCell(value: unknown): string {
+  return `"${String(value ?? '').replace(/"/g, '""')}"`;
+}
+
+function schoolContact(school?: SchoolProfile | null): string {
+  if (!school) return '';
+  return [school.address, school.phone, school.email, school.website].filter(Boolean).join(' · ');
+}
+
+function schoolSubtitle(school?: SchoolProfile | null): string {
+  return school?.description?.trim() || school?.motto?.trim() || 'Official student register';
+}
+
+export async function exportStudentRows(
   rows: EnrichedStudentRow[],
   columns: string[],
-  format: 'csv' | 'xlsx' | 'pdf'
+  format: 'csv' | 'xlsx' | 'pdf',
+  options: StudentExportOptions = {}
 ) {
-  const data = rows.map((r) => {
-    const row: Record<string, string | number> = {};
-    for (const col of columns) {
-      row[col] = getCellValue(r, col);
-    }
-    return row;
-  });
-
-  const stamp = new Date().toISOString().slice(0, 10);
+  const { school, academicYear, term } = options;
+  const fileStamp = stamp();
+  const base = safeFileName(`${school?.name ?? 'school'}-student-list-${fileStamp}`);
 
   if (format === 'csv') {
-    downloadBlob(exportRowsToCsv(rows, columns), `student-report-${stamp}.csv`, 'text/csv');
+    const meta: string[] = [
+      csvCell(school?.name ?? 'Student List Report'),
+      csvCell(schoolSubtitle(school)),
+    ];
+    const contact = schoolContact(school);
+    if (contact) meta.push(csvCell(contact));
+    if (school?.logoUrl) meta.push(csvCell(`Logo: ${school.logoUrl}`));
+    meta.push(
+      [
+        csvCell(`Academic Year: ${academicYear || 'All'}`),
+        csvCell(`Term: ${term || 'All'}`),
+        csvCell(`Generated: ${formatGenerated()}`),
+        csvCell(`Students: ${rows.length}`),
+      ].join(',')
+    );
+    const body = exportRowsToCsv(rows, columns);
+    downloadBlob([meta.join('\n'), '', body].join('\n'), `${base}.csv`, 'text/csv;charset=utf-8');
     return;
   }
 
   if (format === 'xlsx') {
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Students');
-    XLSX.writeFile(wb, `student-report-${stamp}.xlsx`);
+    await exportStudentExcel(rows, columns, options, base);
     return;
   }
 
-  if (format === 'pdf') {
-    printStudentReport(rows, columns);
-  }
+  printStudentReport(rows, columns, options);
 }
 
-function getCellValue(row: EnrichedStudentRow, col: string): string | number {
-  switch (col) {
-    case 'Student Name':
-      return row.fullName;
-    case 'Student Code':
-      return row.studentCode;
-    case 'SDMS Code':
-      return row.sdmCode;
-    case 'Gender':
-      return row.gender;
-    case 'Date of Birth':
-      return row.student.dateOfBirth ?? '';
-    case 'Age':
-      return row.age ?? '';
-    case 'Class':
-      return row.className;
-    case 'Stream':
-      return row.stream;
-    case 'Parent':
-      return row.parentName;
-    case 'Phone':
-      return row.phone;
-    case 'Address':
-      return row.address;
-    case 'Enrollment Date':
-      return row.enrollmentDate ?? '';
-    case 'Status':
-      return row.status;
-    default:
-      return '';
-  }
+type ExcelJSModule = typeof import('exceljs');
+
+async function loadExcelJS(): Promise<ExcelJSModule> {
+  const mod = await import('exceljs');
+  return ((mod as unknown as { default?: ExcelJSModule }).default ?? mod) as ExcelJSModule;
 }
 
-export function printStudentReport(rows: EnrichedStudentRow[], columns: string[]) {
-  const html = `
-    <!DOCTYPE html>
-    <html><head><title>Student Report</title>
-    <style>
-      body { font-family: Arial, sans-serif; padding: 24px; color: #000435; }
-      h1 { font-size: 20px; margin-bottom: 4px; }
-      p { color: #64748b; font-size: 12px; margin-top: 0; }
-      table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 11px; }
-      th, td { border: 1px solid #e2e8f0; padding: 8px; text-align: left; }
-      th { background: #f8fafc; text-transform: uppercase; font-size: 10px; }
-    </style></head><body>
-    <h1>Student Report</h1>
-    <p>Generated ${new Date().toLocaleString()} · ${rows.length} students</p>
-    <table><thead><tr>${columns.map((c) => `<th>${c}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map((r) => `<tr>${columns.map((c) => `<td>${getCellValue(r, c)}</td>`).join('')}</tr>`).join('')}</tbody>
-    </table></body></html>`;
+function dataUrlImageExtension(dataUrl: string): 'png' | 'jpeg' | 'gif' | null {
+  const match = /^data:image\/([a-zA-Z0-9.+-]+);base64,/i.exec(dataUrl);
+  if (!match) return null;
+  const type = match[1].toLowerCase();
+  if (type.includes('png')) return 'png';
+  if (type.includes('jpeg') || type.includes('jpg')) return 'jpeg';
+  if (type.includes('gif')) return 'gif';
+  return null;
+}
+
+async function exportStudentExcel(
+  rows: EnrichedStudentRow[],
+  columns: string[],
+  options: StudentExportOptions,
+  base: string
+) {
+  const { school, academicYear, term } = options;
+  const ExcelJS = await loadExcelJS();
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = school?.name || 'Shule+';
+  workbook.created = new Date();
+
+  const sheet = workbook.addWorksheet('Students', {
+    pageSetup: {
+      orientation: 'landscape',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      horizontalCentered: true,
+      margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 },
+    },
+  });
+  sheet.headerFooter.oddFooter = '&LGenerated by Shule+&C&P of &N&R&D &T';
+
+  const lastCol = Math.max(columns.length, 1);
+  const navy = 'FF000435';
+  const slate = 'FF64748B';
+  const borderColor = 'FFE2E8F0';
+
+  const thinBorder = {
+    top: { style: 'thin' as const, color: { argb: borderColor } },
+    left: { style: 'thin' as const, color: { argb: borderColor } },
+    bottom: { style: 'thin' as const, color: { argb: borderColor } },
+    right: { style: 'thin' as const, color: { argb: borderColor } },
+  };
+
+  const logoDataUrl = school?.logoDataUrl ?? null;
+  const logoExt = logoDataUrl ? dataUrlImageExtension(logoDataUrl) : null;
+  const hasLogo = Boolean(logoDataUrl && logoExt);
+  const textStartCol = hasLogo ? 2 : 1;
+
+  if (hasLogo && logoDataUrl && logoExt) {
+    const imageId = workbook.addImage({ base64: logoDataUrl, extension: logoExt });
+    sheet.addImage(imageId, {
+      tl: { col: 0.08, row: 0.08 },
+      ext: { width: 62, height: 62 },
+    });
+  }
+
+  sheet.getRow(1).height = 24;
+  sheet.getRow(2).height = 20;
+  sheet.getRow(3).height = 20;
+
+  sheet.mergeCells(1, textStartCol, 1, lastCol);
+  const nameCell = sheet.getCell(1, textStartCol);
+  nameCell.value = school?.name ?? 'School';
+  nameCell.font = { name: 'Calibri', size: 18, bold: true, color: { argb: navy } };
+  nameCell.alignment = { vertical: 'middle', horizontal: hasLogo ? 'left' : 'center', wrapText: false };
+
+  sheet.mergeCells(2, textStartCol, 2, lastCol);
+  const descriptionCell = sheet.getCell(2, textStartCol);
+  descriptionCell.value = schoolSubtitle(school);
+  descriptionCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: slate } };
+  descriptionCell.alignment = { vertical: 'middle', horizontal: hasLogo ? 'left' : 'center' };
+
+  const contact = schoolContact(school);
+  if (contact) {
+    sheet.mergeCells(3, textStartCol, 3, lastCol);
+    const contactCell = sheet.getCell(3, textStartCol);
+    contactCell.value = contact;
+    contactCell.font = { name: 'Calibri', size: 9, color: { argb: slate } };
+    contactCell.alignment = { vertical: 'middle', horizontal: hasLogo ? 'left' : 'center' };
+  }
+
+  sheet.getRow(4).height = 8;
+
+  sheet.mergeCells(5, 1, 5, lastCol);
+  const titleCell = sheet.getCell(5, 1);
+  titleCell.value = 'STUDENT LIST REPORT';
+  titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: navy } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+  titleCell.border = { bottom: { style: 'medium', color: { argb: navy } } };
+  sheet.getRow(5).height = 26;
+
+  sheet.mergeCells(6, 1, 6, lastCol);
+  const metaCell = sheet.getCell(6, 1);
+  metaCell.value = [
+    `Academic Year: ${academicYear || 'All'}`,
+    `Term: ${term || 'All'}`,
+    `Generated: ${formatGenerated()}`,
+    `Students: ${rows.length}`,
+  ].join('   ·   ');
+  metaCell.font = { name: 'Calibri', size: 9, color: { argb: slate } };
+  metaCell.alignment = { vertical: 'middle', horizontal: 'center' };
+  sheet.getRow(6).height = 18;
+
+  sheet.getRow(7).height = 6;
+
+  const headerRowNumber = 8;
+  const headerRow = sheet.getRow(headerRowNumber);
+  headerRow.height = 24;
+  columns.forEach((column, index) => {
+    const cell = headerRow.getCell(index + 1);
+    cell.value = column;
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: navy } };
+    cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    cell.border = thinBorder;
+  });
+
+  rows.forEach((row, rowIndex) => {
+    const sheetRow = sheet.getRow(headerRowNumber + 1 + rowIndex);
+    sheetRow.height = 18;
+    columns.forEach((column, colIndex) => {
+      const cell = sheetRow.getCell(colIndex + 1);
+      cell.value = getExportValue(row, column);
+      cell.font = { name: 'Calibri', size: 9, color: { argb: 'FF1E293B' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: false };
+      cell.border = thinBorder;
+      if (rowIndex % 2 === 1) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      }
+    });
+  });
+
+  const lastDataRow = headerRowNumber + rows.length;
+  if (rows.length > 0) {
+    sheet.autoFilter = {
+      from: { row: headerRowNumber, column: 1 },
+      to: { row: lastDataRow, column: lastCol },
+    };
+  }
+
+  sheet.views = [{ state: 'frozen', ySplit: headerRowNumber }];
+  if (sheet.pageSetup) {
+    sheet.pageSetup.printTitlesRow = `${headerRowNumber}:${headerRowNumber}`;
+  }
+
+  columns.forEach((column, index) => {
+    const sample = rows.slice(0, 120).map((row) => String(getExportValue(row, column) ?? ''));
+    const longest = Math.max(column.length, ...sample.map((value) => value.length));
+    sheet.getColumn(index + 1).width = Math.min(Math.max(longest + 2, 12), 38);
+  });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  downloadBlob(
+    buffer as unknown as BlobPart,
+    `${base}.xlsx`,
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+}
+
+export function printStudentReport(
+  rows: EnrichedStudentRow[],
+  columns: string[],
+  options: StudentExportOptions = {}
+) {
+  const { school, academicYear, term } = options;
+  const logo = school?.logoDataUrl || school?.logoUrl || '';
+  const contact = schoolContact(school);
+  const meta = [
+    academicYear ? `Academic Year: ${academicYear}` : 'Academic Year: All',
+    term ? `Term: ${term}` : 'Term: All',
+    `Generated: ${formatGenerated()}`,
+    `Students: ${rows.length}`,
+  ];
+
+  const headerRow = columns.map((column) => `<th>${escapeHtml(column)}</th>`).join('');
+  const bodyRows = rows
+    .map(
+      (row) =>
+        `<tr>${columns
+          .map((column) => `<td>${escapeHtml(getExportValue(row, column))}</td>`)
+          .join('')}</tr>`
+    )
+    .join('');
+
+  const html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8" /><title>Student List Report</title>
+<style>
+  @page { size: A4 landscape; margin: 10mm; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+    color: #0f172a;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding-bottom: 14px;
+    border-bottom: 3px solid #000435;
+  }
+  .logo {
+    width: 68px;
+    height: 68px;
+    object-fit: contain;
+    border-radius: 12px;
+    background: #f8fafc;
+    padding: 6px;
+    border: 1px solid #e2e8f0;
+    flex-shrink: 0;
+  }
+  .school-name {
+    margin: 0;
+    font-size: 23px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #000435;
+    line-height: 1.15;
+  }
+  .description {
+    margin: 4px 0 0;
+    font-size: 11px;
+    font-style: italic;
+    color: #64748b;
+  }
+  .contact {
+    margin: 4px 0 0;
+    font-size: 9.5px;
+    color: #94a3b8;
+  }
+  .title-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    margin: 16px 0 10px;
+  }
+  .title {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: #000435;
+  }
+  .meta {
+    font-size: 9.5px;
+    color: #64748b;
+    text-align: right;
+  }
+  .meta strong { color: #334155; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 8.5px;
+  }
+  thead th {
+    background: #000435;
+    color: #fff;
+    text-align: left;
+    padding: 8px 7px;
+    font-size: 8px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+  }
+  tbody td {
+    padding: 6px 7px;
+    border-bottom: 1px solid #e2e8f0;
+    color: #1e293b;
+    vertical-align: top;
+  }
+  tbody tr:nth-child(even) td { background: #f8fafc; }
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 14px;
+    padding-top: 8px;
+    border-top: 1px solid #e2e8f0;
+    font-size: 8.5px;
+    color: #94a3b8;
+  }
+  .badge {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: #fef3c7;
+    color: #92400e;
+    font-weight: 700;
+  }
+</style></head>
+<body>
+  <div class="header">
+    ${logo ? `<img class="logo" src="${escapeHtml(logo)}" alt="" />` : ''}
+    <div>
+      <h1 class="school-name">${escapeHtml(school?.name ?? 'School')}</h1>
+      <p class="description">${escapeHtml(schoolSubtitle(school))}</p>
+      ${contact ? `<p class="contact">${escapeHtml(contact)}</p>` : ''}
+    </div>
+  </div>
+  <div class="title-row">
+    <div class="title">Student List Report</div>
+    <div class="meta">
+      ${meta.map((item) => `<div>${escapeHtml(item)}</div>`).join('')}
+    </div>
+  </div>
+  <table>
+    <thead><tr>${headerRow}</tr></thead>
+    <tbody>${bodyRows || `<tr><td colspan="${columns.length || 1}">No students found</td></tr>`}</tbody>
+  </table>
+  <div class="footer">
+    <span>Generated by <strong>Shule+</strong></span>
+    <span class="badge">${rows.length} student${rows.length === 1 ? '' : 's'}</span>
+  </div>
+  <script>
+    window.onload = function () {
+      window.setTimeout(function () { window.print(); }, 450);
+    };
+  </script>
+</body></html>`;
+
   const w = window.open('', '_blank');
   if (!w) return;
   w.document.write(html);
   w.document.close();
-  w.focus();
-  w.print();
 }

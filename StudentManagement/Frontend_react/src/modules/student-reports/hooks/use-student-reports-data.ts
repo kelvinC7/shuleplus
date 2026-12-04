@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, fetchAcademicSettings } from '@/services/api';
+import { api, fetchAcademicSettings, fetchSchoolProfile } from '@/services/api';
 import type { ApiClass, Student } from '@/types';
-import type { AcademicSettings } from '@/types';
+import type { AcademicSettings, SchoolProfile } from '@/types';
 import {
   DEFAULT_FILTERS,
   REPORT_COLUMNS,
@@ -23,6 +23,7 @@ export function useStudentReportsData() {
   const [students, setStudents] = useState<Student[]>([]);
   const [classes, setClasses] = useState<ApiClass[]>([]);
   const [academicSettings, setAcademicSettings] = useState<AcademicSettings | null>(null);
+  const [schoolProfile, setSchoolProfile] = useState<SchoolProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<ReportFilters>(DEFAULT_FILTERS);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -38,14 +39,16 @@ export function useStudentReportsData() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [stuRes, clsRes, settings] = await Promise.all([
+      const [stuRes, clsRes, settings, school] = await Promise.all([
         api.get('/students'),
         api.get('/classes'),
         fetchAcademicSettings().catch(() => null),
+        fetchSchoolProfile().catch(() => null),
       ]);
       setStudents(stuRes.data.data ?? []);
       setClasses(clsRes.data.data ?? []);
       setAcademicSettings(settings);
+      setSchoolProfile(school);
       if (settings) {
         setFilters((f) => ({
           ...f,
@@ -134,6 +137,7 @@ export function useStudentReportsData() {
     students,
     classes,
     academicSettings,
+    schoolProfile,
     filters,
     filtersOpen,
     setFiltersOpen,

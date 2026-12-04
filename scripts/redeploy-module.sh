@@ -607,6 +607,7 @@ EOF
         fi
       done <<'EOF'
 IAM_API_URL|http://localhost:4001/api/v1|Users & Access teaching staff for class teacher picker
+IAM_PUBLIC_ORIGIN|https://shuleplus.rw|browser-loadable school logo on student list downloads
 HR_API_URL|http://localhost:4007/api|HR teacher directory fallback
 TIMETABLE_API_URL|http://localhost:4014/api|Timetable teacher profiles fallback
 EOF

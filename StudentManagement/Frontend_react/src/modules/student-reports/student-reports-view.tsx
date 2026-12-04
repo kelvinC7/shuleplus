@@ -24,16 +24,22 @@ export function StudentReportsView() {
     return data.filtered;
   }
 
-  function handleExport(format: ExportFormat, columns: string[], scope: 'filtered' | 'selected' | 'all') {
+  const exportOptions = {
+    school: data.schoolProfile,
+    academicYear: data.filters.academicYear,
+    term: data.filters.term,
+  };
+
+  async function handleExport(format: ExportFormat, columns: string[], scope: 'filtered' | 'selected' | 'all') {
     const rows = resolveExportRows(scope);
-    exportStudentRows(rows, columns, format);
+    await exportStudentRows(rows, columns, format, exportOptions);
     setExportOpen(false);
   }
 
   function handlePrint(scope: 'filtered' | 'selected' = 'filtered') {
     const rows = scope === 'selected' ? data.selectedRows : data.filtered;
     const cols = ['Student Name', 'Student Code', 'Class', 'Gender', 'Status', 'Enrollment Date'];
-    printStudentReport(rows, cols);
+    printStudentReport(rows, cols, exportOptions);
   }
 
   if (data.loading) {
@@ -131,7 +137,13 @@ export function StudentReportsView() {
         open={Boolean(data.drawerStudent)}
         onClose={() => data.setDrawerStudentId(null)}
         onPrint={() => {
-          if (data.drawerStudent) printStudentReport([data.drawerStudent], ['Student Name', 'Student Code', 'Class', 'Gender', 'Status']);
+          if (data.drawerStudent) {
+            printStudentReport(
+              [data.drawerStudent],
+              ['Student Name', 'Student Code', 'Class', 'Gender', 'Status'],
+              exportOptions
+            );
+          }
         }}
       />
 

@@ -420,9 +420,14 @@ export default function ExaminationInvigilatorsPage() {
     setWizardListsLoading(true);
     try {
       const ctx = await getExaminationInvigilatorsContext({ examinationTypeId: typeId || undefined, includeTeachers: false });
-      setWizardLists(ctx.lists || []);
+      // Invigilation only exists where the list has rooms, so lists without
+      // rooms are not offered for generation/regeneration.
+      const withRooms = (ctx.lists || []).filter((l: any) => (Number(l.roomCount) || 0) > 0);
+      setWizardLists(withRooms);
+      return withRooms;
     } catch {
       setWizardLists([]);
+      return [];
     } finally {
       setWizardListsLoading(false);
     }
@@ -449,11 +454,20 @@ export default function ExaminationInvigilatorsPage() {
   }, [wizardOpen, wizardListIds]);
 
   useEffect(() => {
-    if (!wizardOpen || !regenMode || wizardStep < 1 || !wizardListIds.length) return;
+    if (!wizardOpen || !regenMode) return;
+    if (!wizardListIds.length) {
+      setRegenContext(null);
+      setPickedTeacherIds([]);
+      return;
+    }
+    // Scope changes (type/lists/include-all) reload the teacher context and
+    // reset the picks. Step navigation must NOT reload it: doing so silently
+    // re-checked every previously selected teacher after the user unchecked
+    // someone, so regeneration used teachers that were not selected.
     void loadRegenContext(wizardTypeId, wizardListIds, regenIncludeAll);
     return () => { regenContextRequest.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wizardOpen, regenMode, wizardStep, wizardTypeId, wizardListIds.join(','), regenIncludeAll]);
+  }, [wizardOpen, regenMode, wizardTypeId, wizardListIds.join(','), regenIncludeAll]);
 
   useEffect(() => {
     if (!wizardOpen || wizardStep < 2 || !wizardListIds.length || !pickedTeacherIds.length) {
@@ -537,11 +551,15 @@ export default function ExaminationInvigilatorsPage() {
     const initialType = selectedExamTypeId || selected?.examinationTypeId || '';
     const initialLists = selectedListId ? [selectedListId] : [];
     setWizardTypeId(initialType);
-    setWizardListIds(initialLists);
+    setWizardListIds([]);
     const counts: Record<string, number> = {};
     for (const r of selected?.rooms || []) counts[r.id] = 1;
     setManualCounts(counts);
-    await loadWizardLists(initialType);
+    const lists = await loadWizardLists(initialType);
+    const kept = initialLists.filter((id) => lists.some((l) => l.id === id));
+    // When the selected examination scope has exactly one list with rooms,
+    // pre-select it. With several lists, let the user pick explicitly.
+    setWizardListIds(kept.length ? kept : lists.length === 1 ? [lists[0].id] : []);
   }
 
   async function openRegenerationHistory() {
@@ -563,7 +581,9 @@ export default function ExaminationInvigilatorsPage() {
   async function handleWizardTypeChange(typeId: string) {
     setWizardTypeId(typeId);
     setWizardListIds([]);
-    await loadWizardLists(typeId);
+    const lists = await loadWizardLists(typeId);
+    // One list in the chosen type: update that one only. Many: multi-select.
+    if (lists.length === 1) setWizardListIds([lists[0].id]);
   }
 
   const wizardSelectedLists = useMemo(() => wizardLists.filter((l) => wizardListIds.includes(l.id)), [wizardLists, wizardListIds]);
@@ -1401,7 +1421,7 @@ export default function ExaminationInvigilatorsPage() {
                 <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} justifyContent="space-between" alignItems={{ sm: 'center' }} sx={{ px: 2, py: 1.5, bgcolor: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
                   <Box>
                     <Typography sx={{ fontWeight: 800, color: NAVY, fontSize: '0.92rem' }}>Examination Lists</Typography>
-                    <Typography sx={{ fontSize: '0.74rem', color: '#64748b' }}>{wizardTypeId ? 'Lists under the selected examination type' : 'All examination lists in this organization'}</Typography>
+                    <Typography sx={{ fontSize: '0.74rem', color: '#64748b' }}>{wizardTypeId ? 'Lists under the selected examination type that have rooms' : 'All examination lists with rooms in this organization'}</Typography>
                   </Box>
                   <Stack direction="row" spacing={1}>
                     <Button size="small" variant="outlined" disabled={wizardListsLoading || !wizardLists.length} onClick={() => setWizardListIds(wizardLists.map((l) => l.id))} sx={{ textTransform: 'none', borderRadius: 1.5 }}>Select all</Button>

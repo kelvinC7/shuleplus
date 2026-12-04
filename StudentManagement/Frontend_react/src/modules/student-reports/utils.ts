@@ -31,15 +31,42 @@ function getCurrentEnrollment(student: Student) {
   return student.enrollments.find((e) => e.isCurrent) ?? student.enrollments[0];
 }
 
+function parentName(link?: { parent: { firstName: string; lastName: string } } | null): string {
+  if (!link) return '—';
+  return `${link.parent.firstName} ${link.parent.lastName}`.trim() || '—';
+}
+
+function parentPhone(link?: { parent: { phone: string | null } } | null): string {
+  return link?.parent.phone?.trim() || '—';
+}
+
 function getParentInfo(student: Student) {
   const sp = student.studentParents ?? [];
   const father = sp.find((p) => p.role === 'FATHER');
   const mother = sp.find((p) => p.role === 'MOTHER');
-  const primary = father ?? mother ?? sp[0];
-  if (!primary) return { name: '—', phone: '—' };
+  const guardian = sp.find((p) => p.role === 'GUARDIAN');
+  const primary = father ?? mother ?? guardian ?? sp[0];
+  if (!primary) {
+    return {
+      name: '—',
+      phone: '—',
+      fatherName: '—',
+      fatherPhone: '—',
+      motherName: '—',
+      motherPhone: '—',
+      guardianName: '—',
+      guardianPhone: '—',
+    };
+  }
   return {
     name: `${primary.parent.firstName} ${primary.parent.lastName}`,
     phone: primary.parent.phone ?? sp.find((p) => p.parent.phone)?.parent.phone ?? '—',
+    fatherName: parentName(father),
+    fatherPhone: parentPhone(father),
+    motherName: parentName(mother),
+    motherPhone: parentPhone(mother),
+    guardianName: parentName(guardian),
+    guardianPhone: parentPhone(guardian),
   };
 }
 
@@ -64,6 +91,16 @@ export function enrichStudent(student: Student): EnrichedStudentRow {
     stream,
     parentName: parent.name,
     phone: parent.phone,
+    fatherName: parent.fatherName,
+    fatherPhone: parent.fatherPhone,
+    motherName: parent.motherName,
+    motherPhone: parent.motherPhone,
+    guardianName: parent.guardianName,
+    guardianPhone: parent.guardianPhone,
+    district: student.district?.trim() || '—',
+    sector: student.sector?.trim() || '—',
+    cell: student.cell?.trim() || '—',
+    village: student.village?.trim() || '—',
     address: [student.district, student.sector, student.cell, student.village].filter(Boolean).join(', ') || '—',
     enrollmentDate: enrollment?.joiningDate ?? enrollment?.createdAt ?? student.createdAt,
     academicYear: enrollment?.academicYear ?? '—',
@@ -241,7 +278,7 @@ export function exportRowsToCsv(rows: EnrichedStudentRow[], columns: string[]): 
   return `${header}\n${body}`;
 }
 
-function getExportValue(row: EnrichedStudentRow, col: string): string {
+export function getExportValue(row: EnrichedStudentRow, col: string): string {
   switch (col) {
     case 'Student Name':
       return row.fullName;
@@ -263,6 +300,26 @@ function getExportValue(row: EnrichedStudentRow, col: string): string {
       return row.parentName;
     case 'Phone':
       return row.phone;
+    case 'Father Name':
+      return row.fatherName;
+    case 'Father Phone':
+      return row.fatherPhone;
+    case 'Mother Name':
+      return row.motherName;
+    case 'Mother Phone':
+      return row.motherPhone;
+    case 'Guardian Name':
+      return row.guardianName;
+    case 'Guardian Phone':
+      return row.guardianPhone;
+    case 'District':
+      return row.district;
+    case 'Sector':
+      return row.sector;
+    case 'Cell':
+      return row.cell;
+    case 'Village':
+      return row.village;
     case 'Address':
       return row.address;
     case 'Enrollment Date':
@@ -284,6 +341,16 @@ export const EXPORT_COLUMN_LABELS: Record<string, string> = {
   stream: 'Stream',
   parent: 'Parent',
   phone: 'Phone',
+  fatherName: 'Father Name',
+  fatherPhone: 'Father Phone',
+  motherName: 'Mother Name',
+  motherPhone: 'Mother Phone',
+  guardianName: 'Guardian Name',
+  guardianPhone: 'Guardian Phone',
+  district: 'District',
+  sector: 'Sector',
+  cell: 'Cell',
+  village: 'Village',
   address: 'Address',
   enrollmentDate: 'Enrollment Date',
   status: 'Status',
