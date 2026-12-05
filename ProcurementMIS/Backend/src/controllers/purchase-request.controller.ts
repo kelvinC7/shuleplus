@@ -16,7 +16,7 @@ async function requestVisibility(req: AuthenticatedRequest): Promise<RequestVisi
 
 const createPRSchema = z.object({
   requestType: z.string().optional(),
-  departmentId: z.string().min(1).optional().nullable(),
+  departmentId: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(1).optional().nullable()),
   departmentOther: z.string().optional(),
   academicYear: z.string().optional(),
   term: z.string().optional(),
@@ -25,7 +25,7 @@ const createPRSchema = z.object({
   project: z.string().optional(),
   budgetLine: z.string().optional(),
   priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
-  neededDate: z.string().optional().nullable(),
+  neededDate: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional().nullable()),
   status: z.enum(['DRAFT', 'PENDING']).optional(),
   items: z.array(z.object({
     itemName: z.string().min(1),
@@ -38,7 +38,7 @@ const createPRSchema = z.object({
     warehouseLocation: z.string().optional(),
     availableStock: z.coerce.number().optional(),
   })).min(1),
-  departmentHeadId: z.string().optional(),
+  departmentHeadId: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(1).optional()),
 });
 
 const importPRSchema = z.object({

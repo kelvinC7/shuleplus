@@ -1,0 +1,83 @@
+server {
+    listen 443 ssl http2;
+    listen 8080 ssl http2;
+    listen 4242 ssl http2;
+    
+    server_name live.travooz.rw www.live.travooz.rw;
+
+    # SSL Certificate (same for all ports)
+    ssl_certificate /etc/letsencrypt/live/live.travooz.rw/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/live.travooz.rw/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    # Logs
+    access_log /var/log/nginx/live.travooz.rw.access.log;
+    error_log /var/log/nginx/live.travooz.rw.error.log;
+
+    # Proxy to MistServer HTTP interface (default)
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        
+        # Stream-specific timeouts
+        proxy_read_timeout 300s;
+        proxy_connect_timeout 75s;
+        proxy_send_timeout 300s;
+        proxy_buffering off;
+    }
+
+    # HLS streaming endpoint
+    location /hls {
+        proxy_pass http://127.0.0.1:8080/hls;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_buffering off;
+        
+        # CORS headers
+        add_header Access-Control-Allow-Origin * always;
+        add_header Access-Control-Allow-Methods 'GET, OPTIONS' always;
+        add_header Cache-Control no-cache;
+        
+        if ($request_method = 'OPTIONS') {
+            add_header Access-Control-Allow-Origin *;
+            add_header Access-Control-Allow-Methods 'GET, OPTIONS';
+            add_header Access-Control-Allow-Headers 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range';
+            add_header Access-Control-Max-Age 1728000;
+            add_header Content-Length 0;
+            return 204;
+        }
+    }
+
+    # WebRTC endpoint if needed
+    location /webrtc {
+        proxy_pass http://127.0.0.1:8080/webrtc;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_buffering off;
+    }
+
+    # Player page
+    location /player {
+        alias /var/www/live.travooz.rw;
+        index index.html;
+        try_files $uri $uri/ =404;
+    }
+}
+
+# HTTP redirect to HTTPS (port 443)
+server {
+    listen 80;
+    listen 8080;
+    listen 4242;
+    server_name live.travooz.rw www.live.travooz.rw;
+    return 301 https://$host$request_uri;
+}

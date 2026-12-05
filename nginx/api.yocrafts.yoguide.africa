@@ -1,0 +1,88 @@
+server {
+    listen 443 ssl;
+    server_name api.yocrafts.yoguide.africa;
+
+    # High-capacity upload & timeout settings to prevent big data errors
+    client_max_body_size 500M;
+    proxy_read_timeout 600s;
+    proxy_connect_timeout 600s;
+    proxy_send_timeout 600s;
+    client_body_buffer_size 128k;
+    proxy_buffers 32 4k;
+    proxy_buffer_size 16k;
+
+    # SSL paths matching your Certbot directory patterns
+    ssl_certificate /etc/letsencrypt/live/api.yocrafts.yoguide.africa/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.yocrafts.yoguide.africa/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    # ---- School Management backend (Docker on 127.0.0.1:7643) ----
+    # Longest-prefix match: only /mana/v1/* reaches this backend; the rest of
+    # the subdomain continues to serve 127.0.0.1:7005 unchanged.
+    location /mana/v1/ {
+        proxy_pass http://127.0.0.1:7643/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Uploads (nginx default body limit is 1m — the API accepts 25mb JSON
+        # and 8mb files; without this, uploads fail with 413).
+        client_max_body_size 25m;
+
+        # SSE chat/notifications stream (/api/realtime/stream) must not buffer.
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+    }
+
+    # Bare prefix (no trailing slash) -> redirect so the console's relative
+    # links resolve under /yoe/ (otherwise they'd hit 127.0.0.1:7005).
+    location = /yoe {
+        return 301 /yoe/$is_args$args;
+    }
+
+    # ---- yoecopay API (PM2 "yoe" on 127.0.0.1:28462) ----
+    # Longest-prefix match: only /yoe/* reaches the payments backend; the rest
+    # of the subdomain keeps serving 127.0.0.1:7005 unchanged.
+    location /yoe/ {
+        proxy_pass http://127.0.0.1:28462/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Payment status SSE stream (/api/v1/collections/<ref>/stream) must stream.
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+
+        # Allow gateway callbacks / JSON payloads.
+        client_max_body_size 10m;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:7005; # Routes traffic to your port 7005
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_cache_bypass $http_upgrade;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+# Automatic HTTP to HTTPS Redirect
+server {
+    if ($host = api.yocrafts.yoguide.africa) {
+        return 301 https://$host$request_uri;
+    }
+    listen 80;
+    server_name api.yocrafts.yoguide.africa;
+    return 404;
+}

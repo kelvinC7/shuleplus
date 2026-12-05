@@ -9,20 +9,33 @@ import {
   Layers,
   Plus,
   TrendingUp,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
+
 import { PlatformPageLayout } from "@/components/platform-page-layout";
 import {
   PlatformDataTable,
   type PlatformTableColumn,
 } from "@/components/platform-data-table";
-import { ListFilterBar, ListToolbar, StatusBadge, DateRangeFilter, inDateRange } from "@/components/list-ui";
+import {
+  ListFilterBar,
+  ListToolbar,
+  inDateRange,
+} from "@/components/list-ui";
+import { StatCard, StatsGrid } from "@/components/stat-card";
 import { useAuth } from "@/contexts/auth-context";
 import { usePagedRows } from "@/hooks/use-paged-rows";
 import { exportToExcel, exportToPdf } from "@/lib/export-utils";
 import { uniformApi } from "@/services/uniform-api";
 import type { Fabric, FabricIssue } from "@/types";
-import { fmtMeters, fmtMoney } from "@/modules/fabric/fabric-utils";
+import {
+  TERM_OPTIONS,
+  academicYearOptions,
+  fmtMeters,
+  fmtMoney,
+  matchesAcademicPeriod,
+} from "@/modules/fabric/fabric-utils";
 import { ManualFabricUsageModal } from "@/modules/fabric/manual-fabric-usage-modal";
 
 function noteField(notes: string | null | undefined, key: string) {
@@ -50,6 +63,45 @@ function initials(name: string) {
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
+function startOfWeekMonday(d: Date) {
+  const date = new Date(d);
+  const day = date.getDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  date.setDate(date.getDate() + diff);
+  date.setHours(0, 0, 0, 0);
+  return date;
+}
+
+function endOfWeekSunday(d: Date) {
+  const start = startOfWeekMonday(d);
+  const end = new Date(start);
+  end.setDate(start.getDate() + 6);
+  end.setHours(23, 59, 59, 999);
+  return end;
+}
+
+function toISODate(d: Date) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function weekLabelForDate(dateStr: string) {
+  if (!dateStr) return "";
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${startOfWeekMonday(d).toLocaleDateString()} - ${endOfWeekSunday(d).toLocaleDateString()}`;
+}
+
+function inSpecificDate(iso: string | null | undefined, dateStr: string) {
+  if (!dateStr) return true;
+  if (!iso) return false;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  return toISODate(d) === dateStr;
+}
+
 export function FabricStockOutView() {
   const { user, summary } = useAuth();
   const orgName =
@@ -59,6 +111,8 @@ export function FabricStockOutView() {
   const [fabrics, setFabrics] = useState<Fabric[]>([]);
   const [issues, setIssues] = useState<FabricIssue[]>([]);
   const [search, setSearch] = useState("");
+  const [year, setYear] = useState("");
+  const [term, setTerm] = useState("");
   const [specificDate, setSpecificDate] = useState("");
   const [weekDate, setWeekDate] = useState("");
   const [dateFrom, setDateFrom] = useState("");
@@ -66,7 +120,9 @@ export function FabricStockOutView() {
   const [loading, setLoading] = useState(true);
   const [manualOpen, setManualOpen] = useState(false);
   const [editingIssue, setEditingIssue] = useState<FabricIssue | null>(null);
-  const [exporting, setExporting] = useState<"pdf" | "excel" | "week" | null>(null);
+  const [exporting, setExporting] = useState<"pdf" | "excel" | "week" | null>(
+    null,
+  );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   async function load() {
@@ -78,70 +134,42 @@ export function FabricStockOutView() {
       setFabrics(f);
       setIssues(i);
     } catch {
-      toast.error("Failed to load stock-out data");
+      toast.error("Failed to load fabric out records");
     } finally {
       setLoading(false);
     }
   }
 
-
-  function startOfWeekMonday(d: Date) {
-    const date = new Date(d);
-    const day = date.getDay();
-    const diff = day === 0 ? -6 : 1 - day;
-    date.setDate(date.getDate() + diff);
-    date.setHours(0, 0, 0, 0);
-    return date;
-  }
-  function endOfWeekSunday(d: Date) {
-    const start = startOfWeekMonday(d);
-    const end = new Date(start);
-    end.setDate(start.getDate() + 6);
-    end.setHours(23, 59, 59, 999);
-    return end;
-  }
-  function toISODate(d: Date) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  }
-  function weekLabelForDate(dateStr: string) {
-    if (!dateStr) return "";
-    const d = new Date(`${dateStr}T00:00:00`);
-    if (Number.isNaN(d.getTime())) return "";
-    return `${startOfWeekMonday(d).toLocaleDateString()} - ${endOfWeekSunday(d).toLocaleDateString()}`;
-  }
-  function inSpecificDate(iso: string | null | undefined, dateStr: string) {
-    if (!dateStr) return true;
-    if (!iso) return false;
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return false;
-    return toISODate(d) === dateStr;
-  }
-  const effectiveFrom = weekDate ? toISODate(startOfWeekMonday(new Date(`${weekDate}T00:00:00`))) : dateFrom;
-  const effectiveTo = weekDate ? toISODate(endOfWeekSunday(new Date(`${weekDate}T00:00:00`))) : dateTo;
-
   useEffect(() => {
     void load();
   }, []);
+
+  const effectiveFrom = weekDate
+    ? toISODate(startOfWeekMonday(new Date(`${weekDate}T00:00:00`)))
+    : dateFrom;
+  const effectiveTo = weekDate
+    ? toISODate(endOfWeekSunday(new Date(`${weekDate}T00:00:00`)))
+    : dateTo;
 
   const filteredIssues = useMemo(() => {
     const q = search.trim().toLowerCase();
     return issues.filter((r) => {
       if (!inSpecificDate(r.issuedAt, specificDate)) return false;
       if (!inDateRange(r.issuedAt, effectiveFrom, effectiveTo)) return false;
+      if (!matchesAcademicPeriod(r.issuedAt, year, term)) return false;
       if (!q) return true;
-      return `${r.fabric?.name ?? ""} ${r.tailor?.name ?? ""} ${r.notes ?? ""}`
+      return `${r.fabric?.name ?? ""} ${r.fabric?.rollNumber ?? ""} ${
+        r.tailor?.name ?? ""
+      } ${r.notes ?? ""}`
         .toLowerCase()
         .includes(q);
     });
-  }, [issues, search, specificDate, effectiveFrom, effectiveTo]);
+  }, [issues, search, specificDate, effectiveFrom, effectiveTo, year, term]);
 
   const issuePaging = usePagedRows(filteredIssues);
   const pageRows = issuePaging.pageRows;
 
-  const manualKpis = useMemo(() => {
+  const kpis = useMemo(() => {
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     let totalMeters = 0;
@@ -163,7 +191,7 @@ export function FabricStockOutView() {
 
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [search, dateFrom, dateTo]);
+  }, [search, dateFrom, dateTo, year, term]);
 
   function toggleRow(id: string) {
     setSelectedIds((prev) => {
@@ -195,14 +223,14 @@ export function FabricStockOutView() {
     const name = issue.fabric?.name ?? "this issue";
     if (
       !window.confirm(
-        `Delete stock-out of ${fmtMeters(Number(issue.meters))} from “${name}”? Meters will be restored to stock.`,
+        `Delete ${fmtMeters(Number(issue.meters))} out from “${name}”? Meters will be restored to stock.`,
       )
     ) {
       return;
     }
     try {
       await uniformApi.fabricIssues.remove(issue.id);
-      toast.success("Stock-out deleted. Meters restored.");
+      toast.success("Fabric out deleted. Meters restored.");
       setSelectedIds((prev) => {
         const next = new Set(prev);
         next.delete(issue.id);
@@ -233,7 +261,7 @@ export function FabricStockOutView() {
               {r.fabric?.name ?? ""}
             </p>
             <p className="truncate text-[11px] text-muted">
-              Roll: {r.fabric?.rollNumber || ""}
+              {r.fabric?.rollNumber || "No roll code"}
             </p>
           </div>
         </div>
@@ -241,52 +269,26 @@ export function FabricStockOutView() {
     },
     {
       key: "meters",
-      header: "Meters Used",
+      header: "Meters Out",
       render: (r) => (
-        <div>
-          <p className="tabular-nums font-semibold text-navy">
-            {fmtMeters(Number(r.meters))}
-          </p>
-          <span className="mt-0.5 inline-flex rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
-            Manual
-          </span>
-        </div>
+        <span className="tabular-nums font-semibold text-navy">
+          {fmtMeters(Number(r.meters))}
+        </span>
       ),
     },
     {
       key: "purpose",
       header: "Purpose",
       render: (r) => {
-        const purpose = noteField(r.notes, "Purpose") || "";
+        const purpose = noteField(r.notes, "Purpose") || "Fabric Out";
         const uniform = noteField(r.notes, "Uniform");
         return (
           <div>
             <p className="font-medium text-navy">{purpose}</p>
             {uniform ? (
-              <p className="text-[11px] text-muted">Uniform: {uniform}</p>
+              <p className="text-[11px] text-muted">{uniform}</p>
             ) : null}
           </div>
-        );
-      },
-    },
-    {
-      key: "notes",
-      header: "Notes",
-      render: (r) => {
-        const dept = noteField(r.notes, "Department");
-        const free = (r.notes || "")
-          .split(" · ")
-          .filter(
-            (p) =>
-              !/^(Purpose|Uniform|Production Order|Department|Responsible|Variant|Batch|Warehouse):/i.test(
-                p,
-              ),
-          )
-          .join(" · ");
-        return (
-          <span className="block max-w-[180px] truncate text-sm text-muted">
-            {free || dept || ""}
-          </span>
         );
       },
     },
@@ -316,6 +318,15 @@ export function FabricStockOutView() {
       },
     },
     {
+      key: "value",
+      header: "Value",
+      render: (r) => (
+        <span className="tabular-nums text-muted">
+          {fmtMoney(Number(r.meters) * Number(r.fabric?.cost ?? 0))}
+        </span>
+      ),
+    },
+    {
       key: "date",
       header: "Date",
       render: (r) => (
@@ -328,7 +339,16 @@ export function FabricStockOutView() {
 
   const exportCanRun = filteredIssues.length > 0;
 
-  function buildManualExport() {
+  function periodLabel() {
+    if (specificDate)
+      return `Date: ${new Date(`${specificDate}T00:00:00`).toLocaleDateString()}`;
+    if (weekDate) return `Week: ${weekLabelForDate(weekDate)}`;
+    if (effectiveFrom || effectiveTo)
+      return `Period: ${effectiveFrom || "…"} to ${effectiveTo || "…"}`;
+    return "All dates";
+  }
+
+  function buildExport() {
     const rows = filteredIssues.map((r) => {
       const meters = Number(r.meters);
       const unitCost = Number(r.fabric?.cost ?? 0);
@@ -337,7 +357,7 @@ export function FabricStockOutView() {
         fabric: r.fabric?.name ?? "",
         roll: r.fabric?.rollNumber || "",
         meters,
-        purpose: noteField(r.notes, "Purpose") || "Manual",
+        purpose: noteField(r.notes, "Purpose") || "Fabric Out",
         uniform: noteField(r.notes, "Uniform") || "",
         usedBy: noteField(r.notes, "Responsible") || r.tailor?.name || "",
         department: noteField(r.notes, "Department") || "",
@@ -347,19 +367,26 @@ export function FabricStockOutView() {
     });
     const totalMeters = rows.reduce((s, r) => s + r.meters, 0);
     const totalPurchase = rows.reduce((s, r) => s + r.purchaseValue, 0);
-    const period = specificDate ? `Date: ${new Date(`${specificDate}T00:00:00`).toLocaleDateString()}` : weekDate ? `Week: ${weekLabelForDate(weekDate)}` : (effectiveFrom||effectiveTo) ? `Period: ${effectiveFrom||"…"} to ${effectiveTo||"…"}` : "All dates";
+    const filters = [
+      periodLabel(),
+      year ? `Year: ${year}` : null,
+      term ? term : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
     return {
-      title: "Fabric Stock Out: Manual Usage",
-      subtitle: `${period} · Manual meter usage report`,
+      title: "Fabric Out Report",
+      subtitle: filters,
       columns: [
         { header: "Fabric", accessor: "fabric" },
         { header: "Roll / Batch", accessor: "roll" },
-        { header: "Meters Used", accessor: "meters" },
+        { header: "Meters Out", accessor: "meters" },
         { header: "Purpose", accessor: "purpose" },
         { header: "Uniform", accessor: "uniform" },
         { header: "Used By", accessor: "usedBy" },
         { header: "Department", accessor: "department" },
-        { header: "Purchase Value (RWF)", accessor: "purchaseValue" },
+        { header: "Value (RWF)", accessor: "purchaseValue" },
         { header: "Date", accessor: "date" },
       ],
       data: rows,
@@ -375,21 +402,12 @@ export function FabricStockOutView() {
         date: "",
       },
       summary: [
-        { label: "Total Issues", value: String(manualKpis.totalIssues) },
-        {
-          label: "Total Meters",
-          value: `${manualKpis.totalMeters.toLocaleString()} m`,
-        },
-        {
-          label: "This Month",
-          value: `${manualKpis.monthMeters.toLocaleString()} m`,
-        },
-        {
-          label: "Total Purchase",
-          value: `RWF ${manualKpis.valueImpact.toLocaleString("en-RW")}`,
-        },
+        { label: "Total Issues", value: String(kpis.totalIssues) },
+        { label: "Total Meters", value: fmtMeters(kpis.totalMeters) },
+        { label: "This Month", value: fmtMeters(kpis.monthMeters) },
+        { label: "Value Used", value: fmtMoney(kpis.valueImpact) },
       ],
-      fileName: `${orgName}_fabric_stock_out_manual`,
+      fileName: `${orgName}_fabric_out`,
     };
   }
 
@@ -397,10 +415,10 @@ export function FabricStockOutView() {
     if (!exportCanRun) return;
     setExporting(weekMode ? "week" : "pdf");
     try {
-      const payload = buildManualExport();
+      const payload = buildExport();
       await exportToPdf({
         ...payload,
-        title: weekMode ? "Fabric Stock Out Week Report" : payload.title,
+        title: weekMode ? "Fabric Out Week Report" : payload.title,
         organizationName: orgName,
         userName: user?.email || undefined,
         orientation: "landscape",
@@ -417,7 +435,7 @@ export function FabricStockOutView() {
     if (!exportCanRun) return;
     setExporting("excel");
     try {
-      const payload = buildManualExport();
+      const payload = buildExport();
       exportToExcel({
         ...payload,
         organizationName: orgName,
@@ -433,8 +451,7 @@ export function FabricStockOutView() {
 
   return (
     <PlatformPageLayout
-      title="Fabric Stock Out"
-      subtitle="Record manual fabric meter usage and stock-outs."
+      subtitle="Record meters leaving the store and track fabric usage."
       actions={
         <div className="flex flex-wrap gap-2">
           <button
@@ -444,17 +461,17 @@ export function FabricStockOutView() {
             onClick={() => void handlePdf(false)}
           >
             <FileText size={15} />
-            {exporting === "pdf" ? "Exporting…" : "Export PDF"}
+            {exporting === "pdf" ? "Exporting…" : "PDF"}
           </button>
           <button
             type="button"
             className="btn-secondary !py-2"
             disabled={!!exporting || !exportCanRun || !weekDate}
             onClick={() => void handlePdf(true)}
-            title={weekDate ? `Week: ${weekLabelForDate(weekDate)}` : "Select a week date first"}
+            title={weekDate ? `Week: ${weekLabelForDate(weekDate)}` : "Pick a week date first"}
           >
             <FileText size={15} />
-            {exporting === "week" ? "Exporting…" : "Week Report"}
+            {exporting === "week" ? "Exporting…" : "Week"}
           </button>
           <button
             type="button"
@@ -463,85 +480,180 @@ export function FabricStockOutView() {
             onClick={handleExcel}
           >
             <FileSpreadsheet size={15} />
-            {exporting === "excel" ? "Exporting…" : "Export Excel"}
+            {exporting === "excel" ? "Exporting…" : "Excel"}
           </button>
-          <button type="button" className="btn-primary" onClick={openCreate}>
-            <Plus className="h-4 w-4" /> Manual Usage
+          <button type="button" className="btn-primary !py-2" onClick={openCreate}>
+            <Plus className="h-4 w-4" /> Add Fabric Out
           </button>
         </div>
       }
     >
       <div className="space-y-4">
-        <ListFilterBar
-          search={search}
-          onSearchChange={setSearch}
-          searchPlaceholder="Search issues…"
-        />
-
-        <div className="grid gap-3 rounded-xl border border-border bg-white p-3 shadow-soft sm:grid-cols-2 sm:p-4">
-          <label className="block"><span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-muted">Specific Date</span><input type="date" className="input !rounded-lg !py-2" value={specificDate} onChange={(e)=>{setSpecificDate(e.target.value); if(e.target.value){setWeekDate(""); setDateFrom(""); setDateTo("");}}} /></label>
-          <label className="block"><span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-muted">Week (pick any day)</span><input type="date" className="input !rounded-lg !py-2" value={weekDate} onChange={(e)=>{setWeekDate(e.target.value); if(e.target.value){setSpecificDate("");}}} /></label>
-          {weekDate ? <p className="sm:col-span-2 text-xs font-medium text-navy">Week: {weekLabelForDate(weekDate)}</p> : null}
-        </div>
-        <DateRangeFilter
-          from={effectiveFrom}
-          to={effectiveTo}
-          onFromChange={(v)=>{setWeekDate(""); setDateFrom(v);}}
-          onToChange={(v)=>{setWeekDate(""); setDateTo(v);}}
-          onClear={() => { setWeekDate(""); setDateFrom(""); setDateTo(""); }}
-          label="Stock-out date range"
-        />
-
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <KpiCard
-            label="Total Issues"
-            value={String(manualKpis.totalIssues)}
-            hint="All time"
-            icon={<Layers className="h-4 w-4" />}
-            tone="sky"
+        <StatsGrid>
+          <StatCard
+            label="Fabric Out Records"
+            value={kpis.totalIssues}
+            icon={<Layers size={20} strokeWidth={1.75} />}
+            hint="Matching filters"
           />
-          <KpiCard
-            label="Total Meters Used"
-            value={fmtMeters(manualKpis.totalMeters)}
-            hint="All time"
-            icon={<CheckCircle2 className="h-4 w-4" />}
-            tone="emerald"
+          <StatCard
+            label="Total Meters Out"
+            value={fmtMeters(kpis.totalMeters)}
+            icon={<CheckCircle2 size={20} strokeWidth={1.75} />}
+            hint="Issued from stock"
           />
-          <KpiCard
+          <StatCard
             label="This Month"
-            value={fmtMeters(manualKpis.monthMeters)}
+            value={fmtMeters(kpis.monthMeters)}
+            icon={<Clock3 size={20} strokeWidth={1.75} />}
             hint={new Date().toLocaleString("en", {
               month: "long",
               year: "numeric",
             })}
-            icon={<Clock3 className="h-4 w-4" />}
-            tone="amber"
           />
-          <KpiCard
-            label="Value Impact"
-            value={fmtMoney(manualKpis.valueImpact)}
-            hint="Purchase value used"
-            icon={<TrendingUp className="h-4 w-4" />}
-            tone="rose"
+          <StatCard
+            label="Value Used"
+            value={fmtMoney(kpis.valueImpact)}
+            icon={<TrendingUp size={20} strokeWidth={1.75} />}
+            hint="At purchase cost"
           />
+        </StatsGrid>
+
+        <ListFilterBar
+          search={search}
+          onSearchChange={(v) => {
+            setSearch(v);
+            issuePaging.setPage(1);
+          }}
+          searchPlaceholder="Search fabric, roll, person, or notes…"
+          filters={[
+            {
+              key: "year",
+              label: "Academic Year",
+              value: year,
+              onChange: (v) => {
+                setYear(v);
+                issuePaging.setPage(1);
+              },
+              options: academicYearOptions().map((y) => ({ value: y, label: y })),
+            },
+            {
+              key: "term",
+              label: "Term",
+              value: term,
+              onChange: (v) => {
+                setTerm(v);
+                issuePaging.setPage(1);
+              },
+              options: TERM_OPTIONS.map((t) => ({ value: t, label: t })),
+            },
+          ]}
+          onReset={() => {
+            setSearch("");
+            setYear("");
+            setTerm("");
+            setSpecificDate("");
+            setWeekDate("");
+            setDateFrom("");
+            setDateTo("");
+            issuePaging.setPage(1);
+          }}
+        />
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-soft sm:p-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-muted">
+                Specific Date
+              </span>
+              <input
+                type="date"
+                className="input !rounded-lg !py-2"
+                value={specificDate}
+                onChange={(e) => {
+                  setSpecificDate(e.target.value);
+                  if (e.target.value) {
+                    setWeekDate("");
+                    setDateFrom("");
+                    setDateTo("");
+                  }
+                  issuePaging.setPage(1);
+                }}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-muted">
+                Week
+              </span>
+              <input
+                type="date"
+                className="input !rounded-lg !py-2"
+                value={weekDate}
+                onChange={(e) => {
+                  setWeekDate(e.target.value);
+                  if (e.target.value) setSpecificDate("");
+                  issuePaging.setPage(1);
+                }}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-muted">
+                From
+              </span>
+              <input
+                type="date"
+                className="input !rounded-lg !py-2"
+                value={effectiveFrom}
+                onChange={(e) => {
+                  setWeekDate("");
+                  setDateFrom(e.target.value);
+                  issuePaging.setPage(1);
+                }}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-muted">
+                To
+              </span>
+              <input
+                type="date"
+                className="input !rounded-lg !py-2"
+                value={effectiveTo}
+                min={effectiveFrom || undefined}
+                onChange={(e) => {
+                  setWeekDate("");
+                  setDateTo(e.target.value);
+                  issuePaging.setPage(1);
+                }}
+              />
+            </label>
+          </div>
+          {weekDate ? (
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs font-medium text-navy">
+              <span>Week: {weekLabelForDate(weekDate)}</span>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-muted hover:text-navy"
+                onClick={() => setWeekDate("")}
+              >
+                <X size={13} /> Clear
+              </button>
+            </div>
+          ) : null}
         </div>
 
         <PlatformDataTable
           variant="soft"
           showRowNumbers
-          className="[&_table]:min-w-[980px]"
+          className="[&_table]:min-w-[900px]"
           columns={issueColumns}
           data={issuePaging.pageRows}
           rowKey={(r) => r.id}
           loading={loading}
-          emptyMessage="No manual stock-outs yet"
+          emptyMessage="No fabric out records yet"
           emptyAction={
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={openCreate}
-            >
-              <Plus size={15} /> Manual Usage
+            <button type="button" className="btn-primary" onClick={openCreate}>
+              <Plus size={15} /> Add Fabric Out
             </button>
           }
           selected={selectedIds}
@@ -567,7 +679,9 @@ export function FabricStockOutView() {
           onDelete={(r) => void handleDelete(r)}
           toolbar={
             <ListToolbar
-              resultLabel={`${filteredIssues.length} issue${filteredIssues.length === 1 ? "" : "s"} found`}
+              resultLabel={`${filteredIssues.length} record${filteredIssues.length === 1 ? "" : "s"}`}
+              resultHint="Meters already deducted from stock"
+              icon={<Layers size={16} />}
               pageSize={issuePaging.pageSize}
               onPageSizeChange={(n) => {
                 issuePaging.setPageSize(n);
@@ -589,44 +703,5 @@ export function FabricStockOutView() {
         onSaved={() => void load()}
       />
     </PlatformPageLayout>
-  );
-}
-
-function KpiCard({
-  label,
-  value,
-  hint,
-  icon,
-  tone,
-}: {
-  label: string;
-  value: string;
-  hint: string;
-  icon: React.ReactNode;
-  tone: "sky" | "emerald" | "amber" | "rose";
-}) {
-  const tones = {
-    sky: "bg-sky-50 text-sky-700",
-    emerald: "bg-emerald-50 text-emerald-700",
-    amber: "bg-amber-50 text-amber-700",
-    rose: "bg-rose-50 text-rose-700",
-  };
-  return (
-    <div className="rounded-md border border-slate-200 bg-white p-3.5 sm:p-4">
-      <div className="flex items-start justify-between gap-2">
-        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-          {label}
-        </p>
-        <span
-          className={`flex h-8 w-8 items-center justify-center rounded-md ${tones[tone]}`}
-        >
-          {icon}
-        </span>
-      </div>
-      <p className="mt-2 text-xl font-bold tabular-nums text-navy sm:text-2xl">
-        {value}
-      </p>
-      <p className="mt-0.5 text-xs text-muted">{hint}</p>
-    </div>
   );
 }

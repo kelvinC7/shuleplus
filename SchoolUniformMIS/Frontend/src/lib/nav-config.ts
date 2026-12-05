@@ -1,20 +1,23 @@
 import type { LucideIcon } from "lucide-react";
 import {
-  LayoutDashboard,
-  Shirt,
-  Package,
-  Scissors,
-  Warehouse,
-  Users,
-  Truck,
-  CreditCard,
-  FileText,
-  Settings,
-  CalendarDays,
   AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  BarChart3,
+  CalendarDays,
+  FileText,
+  LayoutDashboard,
   Layers,
-  UserCog,
+  Ruler,
+  Scissors,
+  Settings,
+  Shirt,
+  TrendingUp,
+  Truck,
   Undo2,
+  UserCog,
+  Users,
+  Wallet,
 } from "lucide-react";
 
 export interface NavLeaf {
@@ -45,25 +48,25 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: Layers,
     requiresFabric: true,
     items: [
-      { href: "/fabric-dashboard", label: "Dashboard", icon: LayoutDashboard },
-      { href: "/fabric-stock-in", label: "Fabric Stock In", icon: Package },
-      { href: "/fabric-stock-out", label: "Fabric Stock Out", icon: Truck },
-      {
-        href: "/fabric-estimator",
-        label: "Production Estimator",
-        icon: Scissors,
-      },
+      { href: "/fabric-dashboard", label: "Fabric Overview", icon: LayoutDashboard },
+      { href: "/fabrics", label: "Fabric Rolls", icon: Ruler },
+      { href: "/fabric-stock-in", label: "Fabric In", icon: ArrowDownToLine },
+      { href: "/fabric-stock-out", label: "Fabric Out", icon: ArrowUpFromLine },
+      { href: "/fabric-estimator", label: "Production Estimator", icon: Scissors },
+      { href: "/fabric-reports", label: "Fabric Reports", icon: FileText },
       { href: "/tailors", label: "Tailoring", icon: UserCog },
-      { href: "/fabric-settings", label: "Settings", icon: Settings },
+      { href: "/fabric-settings", label: "Fabric Settings", icon: Settings },
     ],
   },
   {
-    id: "inventory",
-    title: "Inventory",
-    icon: Warehouse,
+    id: "uniform",
+    title: "Uniform Management",
+    icon: Shirt,
     items: [
-      { href: "/stock", label: "Stock", icon: Warehouse },
-      { href: "/products", label: "Uniform Items", icon: Shirt },
+      { href: "/products", label: "Uniform Purchase", icon: Shirt },
+      { href: "/distributions", label: "Uniform Sells", icon: Truck },
+      { href: "/profit-loss", label: "Profit & Loss", icon: TrendingUp },
+      { href: "/fabric-reports", label: "Fabric General Report", icon: FileText },
     ],
   },
   {
@@ -72,30 +75,17 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: Users,
     items: [
       { href: "/students", label: "Student Profiles", icon: Users },
-      { href: "/distributions", label: "Sells", icon: Truck },
       { href: "/returns", label: "Returns", icon: Undo2 },
-      {
-        href: "/students/missing",
-        label: "Missing Uniforms",
-        icon: AlertTriangle,
-      },
+      { href: "/students/missing", label: "Missing Uniforms", icon: AlertTriangle },
     ],
   },
   {
-    id: "sales",
-    title: "Sales",
-    icon: CreditCard,
+    id: "reports",
+    title: "Reports & Settings",
+    icon: BarChart3,
     items: [
-      { href: "/sales", label: "Sales", icon: CreditCard },
-      { href: "/payments", label: "Payments", icon: CreditCard },
-    ],
-  },
-  {
-    id: "analytics",
-    title: "Analytics",
-    icon: FileText,
-    items: [
-      { href: "/reports", label: "Reports", icon: FileText },
+      { href: "/reports", label: "Reports", icon: BarChart3 },
+      { href: "/payments", label: "Payments", icon: Wallet },
       { href: "/academic-settings", label: "Academic Settings", icon: CalendarDays },
       { href: "/settings", label: "Settings", icon: Settings },
     ],
@@ -131,6 +121,8 @@ export const FLAT_NAV = NAV_SECTIONS.flatMap((s) =>
 export function isNavActive(pathname: string, href: string) {
   if (href === "/students")
     return pathname === "/students" || /^\/students\/[^/]+$/.test(pathname);
+  if (href === "/fabrics")
+    return pathname === "/fabrics" || pathname.startsWith("/fabrics/");
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 

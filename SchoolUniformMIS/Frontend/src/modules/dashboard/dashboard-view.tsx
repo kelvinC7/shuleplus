@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
+  ArrowUpRight,
   Layers,
   Package,
   Scissors,
@@ -74,15 +75,15 @@ function ChartCard({
   return (
     <div
       className={cn(
-        "rounded-2xl border border-slate-200 bg-white p-5 shadow-soft sm:p-6",
+        "rounded-2xl border border-slate-200/80 bg-white p-4 shadow-soft sm:p-5",
         className,
       )}
     >
-      <div className="mb-4 flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold text-navy">{title}</h3>
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="truncate text-sm font-semibold text-navy">{title}</h3>
           {subtitle ? (
-            <p className="mt-0.5 text-xs text-muted">{subtitle}</p>
+            <p className="mt-0.5 truncate text-xs text-muted">{subtitle}</p>
           ) : null}
         </div>
         {action}
@@ -92,13 +93,60 @@ function ChartCard({
   );
 }
 
+function MiniStat({
+  label,
+  value,
+  icon,
+  tone = "slate",
+}: {
+  label: string;
+  value: string;
+  icon: React.ReactNode;
+  tone?: "slate" | "amber" | "rose" | "sky" | "emerald";
+}) {
+  const tones = {
+    slate: "bg-slate-100 text-navy",
+    amber: "bg-amber-100 text-amber-700",
+    rose: "bg-rose-100 text-rose-700",
+    sky: "bg-sky-100 text-sky-700",
+    emerald: "bg-emerald-100 text-emerald-700",
+  } as const;
+
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-slate-200/80 bg-white px-3.5 py-3 shadow-soft">
+      <span
+        className={cn(
+          "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg [&_svg]:h-4 [&_svg]:w-4",
+          tones[tone],
+        )}
+      >
+        {icon}
+      </span>
+      <div className="min-w-0">
+        <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-muted">
+          {label}
+        </p>
+        <p className="truncate text-base font-bold leading-tight tabular-nums text-navy">
+          {value}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function EmptyChart({ label }: { label: string }) {
   return (
-    <div className="flex h-[220px] items-center justify-center rounded-xl bg-slate-50 text-sm text-muted">
+    <div className="flex h-[210px] items-center justify-center rounded-xl bg-slate-50 text-sm text-muted">
       {label}
     </div>
   );
 }
+
+const tooltipStyle = {
+  borderRadius: 12,
+  border: "1px solid #e2e8f0",
+  fontSize: 12,
+};
 
 export function DashboardView() {
   const { settings } = useSettings();
@@ -109,6 +157,7 @@ export function DashboardView() {
     uniformApi.dashboard
       .get()
       .then(setSummary)
+      .catch(() => setSummary(null))
       .finally(() => setLoading(false));
   }, []);
 
@@ -154,81 +203,82 @@ export function DashboardView() {
 
   return (
     <PlatformPageLayout>
-      <div className="space-y-6">
+      <div className="space-y-5">
         <StatsGrid>
           <StatCard
             label="Uniforms in Stock"
-            value={loading ? "" : (kpis?.uniformsInStock ?? 0)}
+            value={loading ? "—" : (kpis?.uniformsInStock ?? 0)}
             icon={<Shirt size={20} strokeWidth={1.75} />}
-            hint="Available units across all variants"
+            hint="Ready-to-sell units"
           />
-          {settings?.enableFabricManagement ? (
-            <StatCard
-              label="Fabric Rolls"
-              value={loading ? "" : (kpis?.fabricRolls ?? 0)}
-              icon={<Layers size={20} strokeWidth={1.75} />}
-              hint="Rolls currently tracked"
-            />
-          ) : (
-            <StatCard
-              label="Students with Uniform"
-              value={loading ? "" : (kpis?.studentsWithUniform ?? 0)}
-              icon={<Users size={20} strokeWidth={1.75} />}
-              hint="Owning at least one item"
-            />
-          )}
-          {settings?.enableTailoring ? (
-            <StatCard
-              label="Active Tailors"
-              value={loading ? "" : (kpis?.tailors ?? 0)}
-              icon={<Scissors size={20} strokeWidth={1.75} />}
-              hint="Registered tailoring partners"
-            />
-          ) : (
-            <StatCard
-              label="Missing Uniforms"
-              value={loading ? "" : (kpis?.studentsMissing ?? 0)}
-              icon={<UserX size={20} strokeWidth={1.75} />}
-              hint="Students without any item"
-            />
-          )}
           <StatCard
             label="Sales Today"
-            value={loading ? "" : money(kpis?.salesToday ?? 0)}
+            value={loading ? "—" : money(kpis?.salesToday ?? 0)}
             icon={<Wallet size={20} strokeWidth={1.75} />}
-            hint="Total invoiced today"
+            hint="Invoiced today"
           />
           <StatCard
             label="Profit This Month"
-            value={loading ? "" : money(kpis?.profitThisMonth ?? 0)}
+            value={loading ? "—" : money(kpis?.profitThisMonth ?? 0)}
             icon={<TrendingUp size={20} strokeWidth={1.75} />}
-            showTrend
-            hint="Selling price minus cost"
-          />
-          <StatCard
-            label="Loss This Month"
-            value={loading ? "" : money(kpis?.lossThisMonth ?? 0)}
-            icon={<TrendingDown size={20} strokeWidth={1.75} />}
-            hint="Estimated damaged stock value"
-          />
-          <StatCard
-            label="Students Missing Uniform"
-            value={loading ? "" : (kpis?.studentsMissing ?? 0)}
-            icon={<UserX size={20} strokeWidth={1.75} />}
-            hint="No owned uniform items yet"
+            hint="Revenue minus cost"
           />
           <StatCard
             label="Low Stock Alerts"
-            value={loading ? "" : (kpis?.lowStockCount ?? 0)}
+            value={loading ? "—" : (kpis?.lowStockCount ?? 0)}
+            valueClassName={kpis?.lowStockCount ? "text-rose-600" : undefined}
             icon={<AlertTriangle size={20} strokeWidth={1.75} />}
-            hint="Variants at or below threshold"
+            hint="Variants to reorder"
           />
         </StatsGrid>
 
-        <div className="grid gap-4 lg:grid-cols-5">
+        <div
+          className={cn(
+            "grid grid-cols-1 gap-3 sm:grid-cols-2",
+            settings?.enableFabricManagement || settings?.enableTailoring
+              ? "xl:grid-cols-4"
+              : "xl:grid-cols-3",
+          )}
+        >
+          <MiniStat
+            label="Students with Uniform"
+            value={loading ? "—" : String(kpis?.studentsWithUniform ?? 0)}
+            icon={<Users />}
+            tone="emerald"
+          />
+          <MiniStat
+            label="Missing Uniform"
+            value={loading ? "—" : String(kpis?.studentsMissing ?? 0)}
+            icon={<UserX />}
+            tone="rose"
+          />
+          <MiniStat
+            label="Loss This Month"
+            value={loading ? "—" : money(kpis?.lossThisMonth ?? 0)}
+            icon={<TrendingDown />}
+            tone="amber"
+          />
+          {settings?.enableFabricManagement ? (
+            <MiniStat
+              label="Fabric Rolls"
+              value={loading ? "—" : String(kpis?.fabricRolls ?? 0)}
+              icon={<Layers />}
+              tone="sky"
+            />
+          ) : settings?.enableTailoring ? (
+            <MiniStat
+              label="Active Tailors"
+              value={loading ? "—" : String(kpis?.tailors ?? 0)}
+              icon={<Scissors />}
+              tone="sky"
+            />
+          ) : null}
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-3">
           <ChartCard
-            className="lg:col-span-3"
-            title="Monthly Sales"
+            className="lg:col-span-2"
+            title="Sales Trend"
             subtitle={
               hasSales
                 ? `${money(salesTotal)} over the last 12 months`
@@ -236,11 +286,11 @@ export function DashboardView() {
             }
           >
             {hasSales ? (
-              <div className="h-[240px] w-full">
+              <div className="h-[220px] w-full sm:h-[240px]">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart
                     data={monthlySales}
-                    margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+                    margin={{ top: 8, right: 8, left: -14, bottom: 0 }}
                   >
                     <defs>
                       <linearGradient
@@ -290,11 +340,7 @@ export function DashboardView() {
                         money(Number(value ?? 0)),
                         "Sales",
                       ]}
-                      contentStyle={{
-                        borderRadius: 12,
-                        border: "1px solid #e2e8f0",
-                        fontSize: 12,
-                      }}
+                      contentStyle={tooltipStyle}
                     />
                     <Area
                       type="monotone"
@@ -311,22 +357,18 @@ export function DashboardView() {
             )}
           </ChartCard>
 
-          <ChartCard
-            className="lg:col-span-2"
-            title="Distribution by Class"
-            subtitle="Issued uniforms by class"
-          >
+          <ChartCard title="Distribution" subtitle="Issued uniforms by class">
             {distribution.length ? (
-              <div className="flex h-[240px] flex-col items-center gap-4 sm:flex-row">
-                <div className="relative h-[160px] w-[160px] shrink-0">
+              <div className="flex h-[220px] flex-col items-center gap-3 sm:h-[240px] sm:flex-row lg:flex-col xl:flex-row">
+                <div className="relative h-[140px] w-[140px] shrink-0">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
                         data={distribution}
                         dataKey="count"
                         nameKey="className"
-                        innerRadius={48}
-                        outerRadius={72}
+                        innerRadius={44}
+                        outerRadius={66}
                         paddingAngle={2}
                         strokeWidth={0}
                       >
@@ -337,13 +379,7 @@ export function DashboardView() {
                           />
                         ))}
                       </Pie>
-                      <Tooltip
-                        contentStyle={{
-                          borderRadius: 12,
-                          border: "1px solid #e2e8f0",
-                          fontSize: 12,
-                        }}
-                      />
+                      <Tooltip contentStyle={tooltipStyle} />
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
@@ -353,7 +389,7 @@ export function DashboardView() {
                     </p>
                   </div>
                 </div>
-                <div className="max-h-[220px] w-full flex-1 space-y-2 overflow-y-auto pr-1">
+                <div className="max-h-[190px] w-full flex-1 space-y-1.5 overflow-y-auto pr-1">
                   {distribution.map((row, i) => (
                     <div
                       key={row.className}
@@ -390,14 +426,14 @@ export function DashboardView() {
             action={
               <Link
                 href="/fabric-dashboard"
-                className="text-xs font-semibold text-navy underline-offset-2 hover:underline"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-navy underline-offset-2 hover:underline"
               >
-                Fabric dashboard
+                Fabric overview <ArrowUpRight size={13} />
               </Link>
             }
           >
             {fabricUsage.length ? (
-              <div className="h-[240px] w-full">
+              <div className="h-[220px] w-full sm:h-[240px]">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={fabricUsage}
@@ -428,11 +464,7 @@ export function DashboardView() {
                         `${Number(value ?? 0).toLocaleString()} m`,
                         "Used",
                       ]}
-                      contentStyle={{
-                        borderRadius: 12,
-                        border: "1px solid #e2e8f0",
-                        fontSize: 12,
-                      }}
+                      contentStyle={tooltipStyle}
                     />
                     <Bar
                       dataKey="metersUsed"
@@ -449,8 +481,8 @@ export function DashboardView() {
           </ChartCard>
         ) : null}
 
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-soft">
-          <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+        <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-soft">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3.5 sm:px-5">
             <div className="flex items-center gap-3">
               <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
                 <Package className="h-4 w-4" />
@@ -459,16 +491,14 @@ export function DashboardView() {
                 <h3 className="text-sm font-semibold text-navy">
                   Low Stock Items
                 </h3>
-                <p className="text-xs text-muted">
-                  Variants at or below the reorder threshold
-                </p>
+                <p className="text-xs text-muted">At or below reorder level</p>
               </div>
             </div>
             <Link
-              href="/stock"
-              className="text-xs font-semibold text-navy underline-offset-2 hover:underline"
+              href="/products"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-navy underline-offset-2 hover:underline"
             >
-              View all stock
+              Manage items <ArrowUpRight size={13} />
             </Link>
           </div>
           <PlatformDataTable

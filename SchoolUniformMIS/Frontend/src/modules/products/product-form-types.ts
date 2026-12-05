@@ -400,11 +400,11 @@ export function buildWizardSteps(
   fabricEnabled: boolean,
 ): { id: WizardStepId; label: string }[] {
   const steps: { id: WizardStepId; label: string }[] = [
-    { id: "basic", label: "Basic" },
+    { id: "basic", label: "Details" },
     { id: "pricing", label: "Pricing" },
   ];
   if (form.toggles.trackInventory)
-    steps.push({ id: "inventory", label: "Stock" });
+    steps.push({ id: "inventory", label: "Stock In" });
   if (form.toggles.hasVariants)
     steps.push({ id: "variants", label: "Variants" });
   if (form.toggles.fabricMade && fabricEnabled)

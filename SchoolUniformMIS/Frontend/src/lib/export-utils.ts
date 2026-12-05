@@ -1,10 +1,18 @@
 import jsPDF from "jspdf";
-import { autoTable as autoTableFn } from "jspdf-autotable";
+import {
+  autoTable as autoTableFn,
+  type RowInput,
+} from "jspdf-autotable";
 import * as XLSX from "xlsx";
 
 export interface ExportColumn {
   header: string;
   accessor: string;
+  /** Optional grouped-header label. Consecutive columns with the same group are merged. */
+  group?: string;
+  /** How the value should be rendered in exports. */
+  format?: "text" | "number" | "money" | "percent";
+  align?: "left" | "right" | "center";
 }
 
 export interface ExportOptions {
@@ -20,6 +28,55 @@ export interface ExportOptions {
   subtitle?: string;
   /** Optional KPI cards drawn under the header before the table (PDF). */
   summary?: { label: string; value: string }[];
+  /** Worksheet name for Excel exports. */
+  sheetName?: string;
+}
+
+type PdfRgb = [number, number, number];
+
+const GROUP_COLORS: Record<string, { header: PdfRgb; light: PdfRgb }> = {
+  "Item Information": { header: [0, 4, 53], light: [226, 232, 240] },
+  "Purchase Summary": { header: [14, 116, 144], light: [207, 250, 254] },
+  "Sales Summary": { header: [5, 150, 105], light: [209, 250, 229] },
+  "Stock Summary": { header: [180, 83, 9], light: [254, 243, 199] },
+  "Profit / Loss": { header: [124, 58, 237], light: [237, 233, 254] },
+};
+
+const GROUP_FALLBACK: { header: PdfRgb; light: PdfRgb }[] = [
+  { header: [0, 4, 53], light: [226, 232, 240] },
+  { header: [14, 116, 144], light: [207, 250, 254] },
+  { header: [5, 150, 105], light: [209, 250, 229] },
+  { header: [180, 83, 9], light: [254, 243, 199] },
+  { header: [124, 58, 237], light: [237, 233, 254] },
+];
+
+function groupColor(group: string, index: number) {
+  return GROUP_COLORS[group] ?? GROUP_FALLBACK[index % GROUP_FALLBACK.length];
+}
+
+function rgbHex([r, g, b]: PdfRgb) {
+  return [r, g, b]
+    .map((value) => value.toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+}
+
+function formatExportValue(value: unknown, column: ExportColumn): string {
+  if (value === null || value === undefined || value === "") return "";
+  if (column.format === "money") {
+    const n = Number(value);
+    if (Number.isFinite(n))
+      return `RWF ${Math.round(n).toLocaleString("en-US")}`;
+  }
+  if (column.format === "number") {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n.toLocaleString("en-US");
+  }
+  if (column.format === "percent") {
+    const n = Number(value);
+    if (Number.isFinite(n)) return `${n.toFixed(1)}%`;
+  }
+  return getValueString(value);
 }
 
 function formatDate(): string {
@@ -234,17 +291,91 @@ export async function exportToPdf(options: ExportOptions): Promise<void> {
 
   const tableHeaders = columns.map((col) => col.header);
   const tableRows = data.map((row) =>
-    columns.map((col) => getValueString(row[col.accessor])),
+    columns.map((col) => formatExportValue(row[col.accessor], col)),
   );
 
   if (totals) {
     tableRows.push(
-      columns.map((col) => getValueString(totals[col.accessor] ?? "")),
+      columns.map((col) =>
+        formatExportValue(totals[col.accessor] ?? "", col),
+      ),
     );
   }
 
+  const hasGroups = columns.some((col) => col.group);
+  const headRows: RowInput[] = [];
+  if (hasGroups) {
+    const groupRow: RowInput = [];
+    const columnRow: RowInput = [];
+    let groupIndex = 0;
+    let i = 0;
+    while (i < columns.length) {
+      const col = columns[i];
+      if (!col.group) {
+        groupRow.push({
+          content: col.header,
+          rowSpan: 2,
+          styles: {
+            fillColor: [0, 4, 53],
+            textColor: [255, 255, 255],
+            fontStyle: "bold",
+            halign: "left",
+            valign: "middle",
+          },
+        });
+        i += 1;
+        continue;
+      }
+
+      let span = 1;
+      while (
+        i + span < columns.length &&
+        columns[i + span].group === col.group
+      ) {
+        span += 1;
+      }
+      const colors = groupColor(col.group, groupIndex);
+      groupRow.push({
+        content: col.group,
+        colSpan: span,
+        styles: {
+          fillColor: colors.header,
+          textColor: [255, 255, 255],
+          fontStyle: "bold",
+          halign: "center",
+          valign: "middle",
+          fontSize: 8,
+        },
+      });
+      for (let j = 0; j < span; j += 1) {
+        const child = columns[i + j];
+        columnRow.push({
+          content: child.header,
+          styles: {
+            fillColor: colors.light,
+            textColor: [0, 4, 53],
+            fontStyle: "bold",
+            halign:
+              child.align ??
+              (child.format === "money" ||
+              child.format === "number" ||
+              isMoneyHeader(child.header)
+                ? "right"
+                : "left"),
+            valign: "middle",
+          },
+        });
+      }
+      groupIndex += 1;
+      i += span;
+    }
+    headRows.push(groupRow, columnRow);
+  } else {
+    headRows.push(tableHeaders);
+  }
+
   autoTableFn(doc, {
-    head: [tableHeaders],
+    head: headRows,
     body: tableRows,
     startY: tableStartY,
     margin: { top: 34, bottom: 18, left: margin, right: margin },
@@ -275,13 +406,19 @@ export async function exportToPdf(options: ExportOptions): Promise<void> {
       fillColor: [255, 255, 255],
     },
     didParseCell: (hookData) => {
+      const column = columns[hookData.column.index];
       const header = tableHeaders[hookData.column.index] ?? "";
       if (hookData.section === "body") {
         if (
+          column?.align === "right" ||
+          column?.format === "money" ||
+          column?.format === "number" ||
           isMoneyHeader(header) ||
-          /opening|sold|remaining|damaged|meters/i.test(header)
+          /opening|sold|remaining|damaged|meters|quantity/i.test(header)
         ) {
           hookData.cell.styles.halign = "right";
+        } else if (column?.align) {
+          hookData.cell.styles.halign = column.align;
         }
         if (/status/i.test(header)) hookData.cell.styles.halign = "center";
 
@@ -326,75 +463,189 @@ export function exportToExcel(options: ExportOptions): void {
     [],
   ];
 
-  const headers = columns.map((col) => col.header);
   const rows = data.map((row) => columns.map((col) => row[col.accessor] ?? ""));
   if (totals) {
     rows.push(columns.map((col) => totals[col.accessor] ?? ""));
   }
 
-  const wsData = [...metaData, headers, ...rows];
+  const hasGroups = columns.some((col) => col.group);
+  const groupOrder = new Map<string, number>();
+  const groupRow: (string | number)[] = new Array(columns.length).fill("");
+  const headerRow: (string | number)[] = columns.map((col) => col.header);
+
+  if (hasGroups) {
+    let i = 0;
+    while (i < columns.length) {
+      const col = columns[i];
+      if (!col.group) {
+        groupRow[i] = col.header;
+        headerRow[i] = "";
+        i += 1;
+        continue;
+      }
+      let span = 1;
+      while (
+        i + span < columns.length &&
+        columns[i + span].group === col.group
+      ) {
+        span += 1;
+      }
+      if (!groupOrder.has(col.group)) {
+        groupOrder.set(col.group, groupOrder.size);
+      }
+      groupRow[i] = col.group;
+      i += span;
+    }
+  }
+
+  const headerRows = hasGroups ? [groupRow, headerRow] : [headerRow];
+  const wsData = [...metaData, ...headerRows, ...rows];
   const ws = XLSX.utils.aoa_to_sheet(wsData);
 
-  ws["!cols"] = columns.map((_, idx) => {
+  ws["!cols"] = columns.map((col, idx) => {
     const maxLen = Math.max(
-      columns[idx].header.length,
-      ...data.map((row) => getValueString(row[columns[idx].accessor]).length),
+      col.header.length,
+      ...data.map(
+        (row) => formatExportValue(row[col.accessor], col).length,
+      ),
       10,
     );
     return { wch: Math.min(Math.max(maxLen + 2, 10), 36) };
   });
 
-  if (!ws["!merges"]) ws["!merges"] = [];
-  ws["!merges"].push({
-    s: { r: 0, c: 0 },
-    e: { r: 0, c: Math.max(columns.length - 1, 0) },
-  });
-  ws["!merges"].push({
-    s: { r: 1, c: 0 },
-    e: { r: 1, c: Math.max(columns.length - 1, 0) },
-  });
+  const groupRowIndex = metaData.length;
+  const headerRowIndex = metaData.length + (hasGroups ? 1 : 0);
+  const merges: XLSX.Range[] = [
+    {
+      s: { r: 0, c: 0 },
+      e: { r: 0, c: Math.max(columns.length - 1, 0) },
+    },
+    {
+      s: { r: 1, c: 0 },
+      e: { r: 1, c: Math.max(columns.length - 1, 0) },
+    },
+  ];
 
-  const headerRowIndex = metaData.length;
-  const range = XLSX.utils.decode_range(ws["!ref"] || "A1:A1");
+  if (hasGroups) {
+    let i = 0;
+    while (i < columns.length) {
+      const col = columns[i];
+      if (!col.group) {
+        merges.push({
+          s: { r: groupRowIndex, c: i },
+          e: { r: headerRowIndex, c: i },
+        });
+        i += 1;
+        continue;
+      }
+      let span = 1;
+      while (
+        i + span < columns.length &&
+        columns[i + span].group === col.group
+      ) {
+        span += 1;
+      }
+      if (span > 1) {
+        merges.push({
+          s: { r: groupRowIndex, c: i },
+          e: { r: groupRowIndex, c: i + span - 1 },
+        });
+      }
+      i += span;
+    }
+  }
 
-  for (let C = range.s.c; C <= range.e.c; C++) {
-    const headerRef = XLSX.utils.encode_cell({ r: headerRowIndex, c: C });
-    if (!ws[headerRef]) continue;
-    ws[headerRef].s = {
-      font: { bold: true, color: { rgb: "FFFFFF" }, sz: 11 },
-      fill: { fgColor: { rgb: "000435" } },
-      alignment: { horizontal: "left", vertical: "center" },
+  ws["!merges"] = merges;
+
+  if (hasGroups) {
+    for (let C = 0; C < columns.length; C += 1) {
+      const col = columns[C];
+      const ref = XLSX.utils.encode_cell({ r: groupRowIndex, c: C });
+      if (!ws[ref]) continue;
+      if (col.group) {
+        const colors = groupColor(
+          col.group,
+          groupOrder.get(col.group) ?? 0,
+        );
+        ws[ref].s = {
+          font: { bold: true, color: { rgb: "FFFFFF" }, sz: 10 },
+          fill: { fgColor: { rgb: rgbHex(colors.header) } },
+          alignment: { horizontal: "center", vertical: "center" },
+        };
+      } else {
+        ws[ref].s = {
+          font: { bold: true, color: { rgb: "FFFFFF" }, sz: 10 },
+          fill: { fgColor: { rgb: "000435" } },
+          alignment: { horizontal: "left", vertical: "center" },
+        };
+      }
+    }
+  }
+
+  for (let C = 0; C < columns.length; C += 1) {
+    const col = columns[C];
+    const ref = XLSX.utils.encode_cell({ r: headerRowIndex, c: C });
+    if (!ws[ref]) continue;
+    const colors = col.group
+      ? groupColor(col.group, groupOrder.get(col.group) ?? 0)
+      : { header: [0, 4, 53] as PdfRgb, light: [226, 232, 240] as PdfRgb };
+    ws[ref].s = {
+      font: { bold: true, color: { rgb: "000435" }, sz: 10 },
+      fill: { fgColor: { rgb: rgbHex(colors.light) } },
+      alignment: {
+        horizontal:
+          col.align ??
+          (col.format === "money" ||
+          col.format === "number" ||
+          isMoneyHeader(col.header)
+            ? "right"
+            : "left"),
+        vertical: "center",
+      },
     };
   }
 
-  for (let R = headerRowIndex + 1; R <= range.e.r; R++) {
-    for (let C = range.s.c; C <= range.e.c; C++) {
+  const range = XLSX.utils.decode_range(ws["!ref"] || "A1:A1");
+  const dataStartRow = headerRowIndex + 1;
+
+  for (let R = dataStartRow; R <= range.e.r; R += 1) {
+    for (let C = range.s.c; C <= range.e.c; C += 1) {
       const ref = XLSX.utils.encode_cell({ r: R, c: C });
       if (!ws[ref]) continue;
       const cell = ws[ref];
-      const header = columns[C]?.header?.toLowerCase() || "";
+      const col = columns[C];
+      const header = col?.header?.toLowerCase() || "";
       const isTotals = totals && R === range.e.r;
 
       cell.s = {
         font: isTotals ? { bold: true, color: { rgb: "000435" } } : undefined,
         fill: isTotals
           ? { fgColor: { rgb: "FFF7E6" } }
-          : (R - headerRowIndex) % 2 === 0
+          : (R - dataStartRow) % 2 === 1
             ? { fgColor: { rgb: "F8FAFC" } }
             : undefined,
         alignment: {
           horizontal:
+            col?.align ??
+            (col?.format === "money" ||
+            col?.format === "number" ||
             isMoneyHeader(header) ||
-            /opening|sold|remaining|damaged/.test(header)
+            /opening|sold|remaining|damaged|quantity/.test(header)
               ? "right"
-              : "left",
+              : "left"),
           vertical: "center",
         },
       };
 
       if (typeof cell.v === "number") {
         cell.t = "n";
-        if (isMoneyHeader(header)) cell.z = "#,##0";
+        if (col?.format === "money" || isMoneyHeader(header)) {
+          cell.z = '"RWF "#,##0';
+        } else if (col?.format === "number") {
+          cell.z = "#,##0";
+        } else if (col?.format === "percent") {
+          cell.z = '0.0"%"';
+        }
       }
     }
   }
@@ -407,7 +658,7 @@ export function exportToExcel(options: ExportOptions): void {
     };
   }
 
-  XLSX.utils.book_append_sheet(wb, ws, "Stock");
+  XLSX.utils.book_append_sheet(wb, ws, options.sheetName || "Stock");
   const fileName = `${sanitizeFileName(options.fileName || title)}_${new Date().toISOString().split("T")[0]}.xlsx`;
   XLSX.writeFile(wb, fileName);
 }

@@ -1,0 +1,193 @@
+# ─── HTTP: ACME challenge + redirect to HTTPS ────────────────────────────
+server {
+    if ($host = www.travooz.rw) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    if ($host = travooz.rw) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    if ($host = www.live.travooz.rw) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    if ($host = live.travooz.rw) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    listen 80;
+    listen [::]:80;
+    server_name live.travooz.rw www.live.travooz.rw travooz.rw www.travooz.rw;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/live.travooz.rw;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+
+
+
+
+
+
+
+
+}
+
+# ─── HTTPS: main site ────────────────────────────────────────────────────
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name live.travooz.rw www.live.travooz.rw travooz.rw www.travooz.rw;
+    ssl_certificate /etc/letsencrypt/live/live.travooz.rw/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/live.travooz.rw/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    root /var/www/live.travooz.rw;
+    index index.html;
+
+    access_log /var/log/nginx/live.travooz.rw.access.log;
+    error_log  /var/log/nginx/live.travooz.rw.error.log;
+
+    # ── Static HTML ──
+    location ~ \.html$ {
+        try_files $uri =404;
+        add_header Cache-Control "no-cache";
+    }
+
+    # ── Static assets ──
+    location ~* \.(css|js|jpg|jpeg|png|gif|ico|svg|woff|woff2|ttf|eot)$ {
+        expires 30d;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # ── DVR files (served from disk) ──
+    location ^~ /hls/travooz {
+        alias /var/www/live.travooz.rw/hls/travooz;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control "no-cache, must-revalidate";
+        try_files $uri =404;
+    }
+
+    location ^~ /hls/travooz1 {
+        alias /var/www/live.travooz.rw/hls/travooz1;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control "no-cache, must-revalidate";
+        try_files $uri =404;
+    }
+
+    # ── Live HLS (MistServer) ──
+    location /hls {
+        proxy_pass http://127.0.0.1:8080/hls;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Mst-Path "$scheme://$host";
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control no-cache;
+        proxy_buffering off;
+    }
+
+    location /live {
+        proxy_pass http://127.0.0.1:8080/live;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Mst-Path "$scheme://$host";
+        proxy_buffering off;
+    }
+
+    # ── VOD files ──
+    location /vod/travooz/latest.ts {
+        alias /var/www/live.travooz.rw/vod/travooz/latest.ts;
+        add_header Content-Type video/mp2t;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control "no-cache, must-revalidate";
+        try_files $uri =404;
+    }
+
+    location /vod/travooz1/latest.ts {
+        alias /var/www/live.travooz.rw/vod/travooz1/latest.ts;
+        add_header Content-Type video/mp2t;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control "no-cache, must-revalidate";
+        try_files $uri =404;
+    }
+
+    location /vod {
+        alias /var/www/live.travooz.rw/vod;
+        autoindex off;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control "no-cache, must-revalidate";
+    }
+
+    # ── API (MistServer) ──
+    location ^~ /api/ {
+        proxy_pass http://127.0.0.1:4242/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 86400s;
+    }
+
+    # ── Admin UI + WebSocket ──
+    location ^~ /admin/ {
+        proxy_pass http://127.0.0.1:4242/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Mst-Path "https://live.travooz.rw";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 86400s;
+        proxy_connect_timeout 120s;
+    }
+
+    # ── MistServer static assets ──
+    location ^~ /static/ {
+        proxy_pass http://127.0.0.1:4242/static/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Mst-Path "https://live.travooz.rw";
+        add_header Cache-Control "no-cache";
+    }
+
+    location = /player.js {
+        proxy_pass http://127.0.0.1:4242/player.js;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /mistplayer.js {
+        proxy_pass http://127.0.0.1:4242/mistplayer.js;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+    }
+
+    # ── Default: serve from root ──
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+
+
+
+}

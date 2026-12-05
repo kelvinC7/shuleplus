@@ -1,16 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { ArrowUpFromLine, X } from "lucide-react";
 import { toast } from "sonner";
+
 import { useAuth } from "@/contexts/auth-context";
 import { uniformApi } from "@/services/uniform-api";
 import type { Fabric, FabricIssue, UniformProduct } from "@/types";
-import {
-  fabricStatus,
-  fmtMeters,
-  fmtMoney,
-} from "@/modules/fabric/fabric-utils";
+import { fmtMeters, fmtMoney } from "@/modules/fabric/fabric-utils";
 
 const USAGE_PURPOSES = [
   "Uniform Production",
@@ -30,8 +27,6 @@ const DEPARTMENTS = [
   "Repairs",
   "Quality Control",
 ] as const;
-
-const MIN_STOCK = 300;
 
 function noteField(notes: string | null | undefined, key: string) {
   if (!notes) return "";
@@ -81,17 +76,13 @@ export function ManualFabricUsageModal({
   useEffect(() => {
     if (!open) return;
     if (editing) {
-      const purpose =
-        noteField(editing.notes, "Purpose") || "Uniform Production";
-      const uniformType = noteField(editing.notes, "Uniform");
-      const department = noteField(editing.notes, "Department") || "Tailoring";
       setForm({
         fabricId: editing.fabricId,
         meters: String(Number(editing.meters) || ""),
-        purpose,
+        purpose: noteField(editing.notes, "Purpose") || "Uniform Production",
         productId: "",
-        uniformType,
-        department,
+        uniformType: noteField(editing.notes, "Uniform"),
+        department: noteField(editing.notes, "Department") || "Tailoring",
         notes: freeNotes(editing.notes),
       });
     } else {
@@ -129,7 +120,6 @@ export function ManualFabricUsageModal({
   const estimatedCost = used * costPerM;
   const usagePct =
     available > 0 ? Math.min(100, Math.round((used / available) * 100)) : 0;
-  const status = fabricStatus(remaining, MIN_STOCK);
   const enough = used > 0 && remaining >= 0;
   const overuse = used > available;
 
@@ -141,8 +131,6 @@ export function ManualFabricUsageModal({
 
   const responsibleName =
     user?.email?.split("@")[0]?.replace(/[._]/g, " ") || "Staff";
-  const responsibleRole =
-    user?.roles?.[0]?.replace(/_/g, " ") || "Production Manager";
 
   async function confirm() {
     if (!form.fabricId) {
@@ -150,19 +138,19 @@ export function ManualFabricUsageModal({
       return;
     }
     if (used <= 0) {
-      toast.error("Enter quantity used");
+      toast.error("Enter meters out");
       return;
     }
     if (overuse) {
-      toast.error("Quantity exceeds available stock");
+      toast.error("Meters exceed available stock");
       return;
     }
     if (!form.purpose) {
-      toast.error("Select usage purpose");
+      toast.error("Select a purpose");
       return;
     }
     if (!form.uniformType.trim()) {
-      toast.error("Enter or select uniform type");
+      toast.error("Enter a uniform type");
       return;
     }
 
@@ -192,17 +180,17 @@ export function ManualFabricUsageModal({
 
       if (editing) {
         await uniformApi.fabricIssues.update(editing.id, payload);
-        toast.success("Fabric usage updated");
+        toast.success("Fabric out updated");
       } else {
         await uniformApi.fabricIssues.create(payload);
-        toast.success("Fabric usage recorded");
+        toast.success("Fabric out recorded");
       }
       onSaved();
       onClose();
     } catch (e: unknown) {
       toast.error(
         (e as { response?: { data?: { message?: string } } })?.response?.data
-          ?.message || (editing ? "Update failed" : "Stock out failed"),
+          ?.message || (editing ? "Update failed" : "Fabric out failed"),
       );
     } finally {
       setSaving(false);
@@ -219,17 +207,22 @@ export function ManualFabricUsageModal({
         aria-label="Close"
         onClick={onClose}
       />
-      <div className="relative flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-md">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 sm:px-5">
-          <div>
-            <h3 className="text-lg font-semibold text-navy">
-              {editing ? "Edit Fabric Usage" : "Manual Fabric Usage"}
-            </h3>
-            <p className="text-xs text-muted">
-              {editing
-                ? "Update meters and usage details"
-                : "Issue meters from stock"}
-            </p>
+      <div className="relative flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:px-5">
+          <div className="flex items-center gap-3">
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/20 text-navy">
+              <ArrowUpFromLine className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 className="text-base font-bold text-navy">
+                {editing ? "Edit Fabric Out" : "Add Fabric Out"}
+              </h3>
+              <p className="text-xs text-muted">
+                {editing
+                  ? "Update meters and usage details."
+                  : "Record meters leaving the store."}
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -242,71 +235,77 @@ export function ManualFabricUsageModal({
 
         <div className="grid min-h-0 flex-1 gap-0 overflow-y-auto lg:grid-cols-[1fr_280px]">
           <div className="space-y-4 p-4 sm:p-5">
-            <Field label="1. Fabric Roll *" required>
-              <select
-                className="input"
-                value={form.fabricId}
-                onChange={(e) => setForm({ ...form, fabricId: e.target.value })}
-              >
-                <option value="">Select fabric roll</option>
-                {fabrics.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name} ({fmtMeters(Number(f.metersRemaining))})
-                    {f.rollNumber ? ` · ${f.rollNumber}` : ""}
-                  </option>
-                ))}
-              </select>
-              {fabric ? (
-                <div className="mt-2 rounded-md bg-slate-50 px-3 py-2 text-xs text-muted">
-                  <p>
-                    <span className="font-semibold text-navy">Stock:</span>{" "}
-                    {fmtMeters(available)}
-                  </p>
-                  <p>
-                    <span className="font-semibold text-navy">Batch:</span>{" "}
-                    {batch}
-                  </p>
-                  <p>
-                    <span className="font-semibold text-navy">Warehouse:</span>{" "}
-                    {warehouse}
-                  </p>
-                </div>
-              ) : null}
-            </Field>
-
-            <Field label="2. Quantity Used (m) *" required>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                className={`input ${overuse ? "!border-rose-400 focus:!ring-rose-200" : ""}`}
-                value={form.meters}
-                onChange={(e) => setForm({ ...form, meters: e.target.value })}
-                placeholder="e.g. 600.00"
-              />
-              {fabric ? (
-                <p
-                  className={`mt-1.5 text-xs ${
-                    overuse ? "font-semibold text-rose-600" : "text-muted"
-                  }`}
-                >
-                  Available: {fmtMeters(available)} · Remaining after use:{" "}
-                  <span
-                    className={
-                      remaining < MIN_STOCK
-                        ? "text-amber-700"
-                        : "text-emerald-700"
-                    }
-                  >
-                    {fmtMeters(remaining)}
-                  </span>
-                  {overuse ? " · Exceeds stock" : null}
-                </p>
-              ) : null}
-            </Field>
-
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="3. Usage Purpose *" required>
+              <Field label="Fabric Roll" required className="sm:col-span-2">
+                <select
+                  className="input"
+                  value={form.fabricId}
+                  onChange={(e) =>
+                    setForm({ ...form, fabricId: e.target.value })
+                  }
+                >
+                  <option value="">Select fabric roll</option>
+                  {fabrics.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name} ({fmtMeters(Number(f.metersRemaining))})
+                      {f.rollNumber ? ` · ${f.rollNumber}` : ""}
+                    </option>
+                  ))}
+                </select>
+                {fabric ? (
+                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted">
+                    <span>
+                      <span className="font-semibold text-navy">Stock:</span>{" "}
+                      {fmtMeters(available)}
+                    </span>
+                    {batch ? (
+                      <span>
+                        <span className="font-semibold text-navy">Batch:</span>{" "}
+                        {batch}
+                      </span>
+                    ) : null}
+                    {warehouse ? (
+                      <span>
+                        <span className="font-semibold text-navy">
+                          Warehouse:
+                        </span>{" "}
+                        {warehouse}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </Field>
+
+              <Field label="Meters Out" required>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className={`input ${overuse ? "!border-rose-400 focus:!ring-rose-200" : ""}`}
+                  value={form.meters}
+                  onChange={(e) => setForm({ ...form, meters: e.target.value })}
+                  placeholder="e.g. 600"
+                />
+                {fabric ? (
+                  <p
+                    className={`mt-1.5 text-[11px] ${
+                      overuse ? "font-semibold text-rose-600" : "text-muted"
+                    }`}
+                  >
+                    Remaining after use:{" "}
+                    <span
+                      className={
+                        remaining < 50 ? "text-amber-700" : "text-emerald-700"
+                      }
+                    >
+                      {fmtMeters(remaining)}
+                    </span>
+                    {overuse ? " · Exceeds stock" : null}
+                  </p>
+                ) : null}
+              </Field>
+
+              <Field label="Purpose" required>
                 <select
                   className="input"
                   value={form.purpose}
@@ -322,7 +321,7 @@ export function ManualFabricUsageModal({
                 </select>
               </Field>
 
-              <Field label="5. Uniform Type *" required>
+              <Field label="Uniform Type" required>
                 <input
                   className="input"
                   list="uniform-type-options"
@@ -339,28 +338,16 @@ export function ManualFabricUsageModal({
                       productId: match?.id ?? "",
                     });
                   }}
-                  placeholder="Type uniform name, e.g. White Shirt"
+                  placeholder="e.g. White Shirt"
                 />
                 <datalist id="uniform-type-options">
                   {products.map((p) => (
                     <option key={p.id} value={p.name} />
                   ))}
                 </datalist>
-                <p className="mt-1 text-[11px] text-muted">
-                  Type manually or pick a suggestion from your uniform items
-                </p>
               </Field>
-            </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="4. Color / Variant">
-                <input
-                  className="input bg-slate-50 text-muted"
-                  value={variantLabel}
-                  readOnly
-                />
-              </Field>
-              <Field label="5. Workshop / Department">
+              <Field label="Department">
                 <select
                   className="input"
                   value={form.department}
@@ -375,20 +362,17 @@ export function ManualFabricUsageModal({
                   ))}
                 </select>
               </Field>
+
+              <Field label="Color / Variant">
+                <input
+                  className="input bg-slate-50 text-muted"
+                  value={variantLabel}
+                  readOnly
+                />
+              </Field>
             </div>
 
-            <Field label="6. Responsible Person">
-              <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5">
-                <p className="text-sm font-semibold capitalize text-navy">
-                  {responsibleName}
-                </p>
-                <p className="text-xs capitalize text-muted">
-                  {responsibleRole}
-                </p>
-              </div>
-            </Field>
-
-            <Field label="7. Notes">
+            <Field label="Notes">
               <textarea
                 className="input min-h-[72px]"
                 value={form.notes}
@@ -411,26 +395,26 @@ export function ManualFabricUsageModal({
                   ? "Saving…"
                   : editing
                     ? "Save Changes"
-                    : "Confirm Fabric Usage"}
+                    : "Record Fabric Out"}
               </button>
             </div>
           </div>
 
-          <aside className="border-t border-slate-200 bg-slate-50/80 p-4 lg:border-l lg:border-t-0 sm:p-5">
+          <aside className="border-t border-slate-200 bg-slate-50/80 p-4 sm:p-5 lg:border-l lg:border-t-0">
             <p className="text-[10px] font-bold uppercase tracking-wide text-primary">
               Live Inventory
             </p>
 
             <dl className="mt-4 space-y-3 text-sm">
               <LiveRow label="Current Stock" value={fmtMeters(available)} />
-              <LiveRow label="Usage" value={fmtMeters(used)} />
+              <LiveRow label="Meters Out" value={fmtMeters(used)} />
               <LiveRow
                 label="Remaining"
                 value={fmtMeters(remaining)}
                 valueClass={
                   overuse
                     ? "text-rose-600"
-                    : remaining < MIN_STOCK
+                    : remaining < 50
                       ? "text-amber-700"
                       : "text-emerald-700"
                 }
@@ -461,20 +445,12 @@ export function ManualFabricUsageModal({
             <div className="my-4 border-t border-slate-200" />
 
             <dl className="space-y-2.5 text-sm">
-              <LiveRow label="Batch Number" value={batch} />
-              <LiveRow label="Warehouse" value={warehouse} />
-              <LiveRow label="Minimum Stock" value={fmtMeters(MIN_STOCK)} />
-              <LiveRow
-                label="Status"
-                value={`${status.emoji} ${remaining < 0 ? "Insufficient" : status.label}`}
-              />
+              <LiveRow label="Responsible" value={responsibleName} />
+              <LiveRow label="Batch" value={batch || "—"} />
+              <LiveRow label="Warehouse" value={warehouse || "—"} />
               <LiveRow
                 label="Estimated Cost"
-                value={
-                  used > 0
-                    ? `${used} × ${fmtMoney(costPerM).replace("RWF ", "")} = ${fmtMoney(estimatedCost)}`
-                    : fmtMoney(0)
-                }
+                value={used > 0 ? fmtMoney(estimatedCost) : fmtMoney(0)}
                 bold
               />
             </dl>
@@ -489,16 +465,18 @@ function Field({
   label,
   children,
   required,
+  className,
 }: {
   label: string;
   children: React.ReactNode;
   required?: boolean;
+  className?: string;
 }) {
   return (
-    <label className="block">
-      <span className="mb-1.5 block text-xs font-semibold text-navy">
+    <label className={`block ${className ?? ""}`}>
+      <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-muted">
         {label}
-        {required ? <span className="sr-only"> required</span> : null}
+        {required ? <span className="text-rose-500"> *</span> : null}
       </span>
       {children}
     </label>
@@ -520,7 +498,7 @@ function LiveRow({
     <div className="flex items-start justify-between gap-3">
       <dt className="text-muted">{label}</dt>
       <dd
-        className={`text-right tabular-nums ${
+        className={`text-right capitalize tabular-nums ${
           bold ? "font-bold text-navy" : "font-semibold text-navy"
         } ${valueClass ?? ""}`}
       >

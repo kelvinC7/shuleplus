@@ -12,6 +12,7 @@ import type {
   ReportResult,
   SchoolUniformSettings,
   StockBalance,
+  StockPurchase,
   StudentMeasurement,
   StudentUniformItem,
   Tailor,
@@ -126,6 +127,7 @@ export const uniformApi = {
   stock: {
     list: (params?: { lowStockOnly?: boolean }) =>
       get<StockBalance[]>("/stock", params),
+    purchases: () => get<StockPurchase[]>("/stock/purchases"),
     adjust: (body: {
       variantId: string;
       type: string;
@@ -355,6 +357,14 @@ export const uniformApi = {
         dateTo?: string;
         status?: string;
         search?: string;
+        purchaseDateFrom?: string;
+        purchaseDateTo?: string;
+        salesDateFrom?: string;
+        salesDateTo?: string;
+        item?: string;
+        size?: string;
+        academicYear?: string;
+        term?: string;
       },
     ) => get<ReportResult<T>>(`/reports/${type}`, params),
     run: <T = Record<string, unknown>>(
@@ -364,6 +374,14 @@ export const uniformApi = {
         dateTo?: string;
         status?: string;
         search?: string;
+        purchaseDateFrom?: string;
+        purchaseDateTo?: string;
+        salesDateFrom?: string;
+        salesDateTo?: string;
+        item?: string;
+        size?: string;
+        academicYear?: string;
+        term?: string;
       },
     ) => get<ReportResult<T>>(`/reports/${type}`, params),
   },

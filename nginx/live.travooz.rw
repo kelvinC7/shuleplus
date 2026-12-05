@@ -1,0 +1,262 @@
+# ═══════════════════════════════════════════════════════════════
+# channels.travooz.com — Travooz TV + MistServer
+# Serves:
+#   • React SPA                 → /var/www/live.travooz.rw
+#   • Travooz Node API (:5050)  → /api/*
+#   • MistServer HLS stream     → /hls/*    (:8080)
+#   • MistServer LIVE stream    → /live/*   (:8080)
+#   • MistServer Admin UI       → /mist-admin/   (:4242)
+#   • MistServer API (LSP)      → /mist-api/     (:4242)
+#   • DVR HLS files             → /hls/travooz*, /hls/*  (disk)
+#   • VOD files                 → /vod/*    (disk)
+# ═══════════════════════════════════════════════════════════════
+
+# ── Upstreams (named, so port changes are one edit) ────────────
+upstream travooz_api {
+    server 127.0.0.1:5050;
+    keepalive 32;
+}
+upstream travooz_stream {
+    server 127.0.0.1:8080;
+    keepalive 32;
+}
+upstream mistserver {
+    server 127.0.0.1:4242;
+    keepalive 32;
+}
+
+# ── HTTP :80 ── ACME challenge + redirect ──────────────────────
+server {
+    listen 80;
+    listen [::]:80;
+    server_name channels.travooz.com www.channels.travooz.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/live.travooz.rw;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 301 https://channels.travooz.com$request_uri;
+    }
+}
+
+# ── HTTPS :443 — main site ─────────────────────────────────────
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name channels.travooz.com;
+
+    # ─── TLS ───
+    ssl_certificate     /etc/letsencrypt/live/channels.travooz.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/channels.travooz.com/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    # ─── Security headers ───
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+
+    # ─── CORS — allowed origins ───
+    set $cors_origin "";
+    if ($http_origin = "https://channels.travooz.com") { set $cors_origin "https://channels.travooz.com"; }
+    if ($http_origin = "https://www.channels.travooz.com") { set $cors_origin "https://www.channels.travooz.com"; }
+    if ($http_origin = "https://live.travooz.rw") { set $cors_origin "https://live.travooz.rw"; }
+    if ($http_origin = "https://live.travooz.com") { set $cors_origin "https://live.travooz.com"; }
+
+    # ─── Logs ───
+    access_log /var/log/nginx/channels.travooz.com.access.log;
+    error_log  /var/log/nginx/channels.travooz.com.error.log;
+
+    client_max_body_size 25M;
+
+    # ─── 1. TRAVOOZ NODE API ───────────────────────────────────
+    location ^~ /api/ {
+        proxy_pass http://travooz_api/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout  60s;
+        proxy_send_timeout  60s;
+    }
+
+    # ─── 2. MISTSERVER ADMIN UI (:4242) ────────────────────────
+    location ^~ /mist-admin/ {
+        proxy_pass http://mistserver/;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Mst-Path        "$scheme://$host";
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout   86400s;
+        proxy_connect_timeout 120s;
+    }
+
+    # ─── 3. MISTSERVER API (LSP) (:4242) ───────────────────────
+    location ^~ /mist-api/ {
+        proxy_pass http://mistserver/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Mst-Path        "$scheme://$host";
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 86400s;
+    }
+
+    # ─── 4. MistServer static assets / player scripts ──────────
+    location ^~ /static/ {
+        proxy_pass http://mistserver/static/;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Mst-Path        "$scheme://$host";
+        add_header Cache-Control "no-cache";
+    }
+    location = /player.js     { proxy_pass http://mistserver/player.js; }
+    location = /mistplayer.js { proxy_pass http://mistserver/mistplayer.js; }
+   
+    # ═══════════════════════════════════════════════════════════════
+    # 5. HLS — disk first, MistServer fallback
+    # ═══════════════════════════════════════════════════════════════
+    location ~ ^/hls/(?!.*\.\.)(?<channel>[^/]+)/(?<file>.+\.(?:m3u8|ts|m4s|mp4|aac|vtt))$ {
+        # Note: root (not alias) → $uri = /hls/<ch>/<file>, resolves to the correct disk path
+        root /var/www/live.travooz.rw;
+        autoindex off;
+
+        types {
+            application/vnd.apple.mpegurl  m3u8;
+            video/mp2t                     ts;
+            video/mp4                      m4s mp4;
+            application/octet-stream       aac;
+            text/vtt                       vtt;
+        }
+        default_type application/octet-stream;
+
+        add_header Access-Control-Allow-Origin  "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Range" always;
+        add_header Access-Control-Expose-Headers "Content-Length, Content-Range, Accept-Ranges" always;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin   "*" always;
+            add_header Access-Control-Allow-Methods  "GET, HEAD, OPTIONS" always;
+            add_header Access-Control-Allow-Headers  "Range" always;
+            add_header Access-Control-Max-Age        86400 always;
+            add_header Content-Length 0;
+            return 204;
+        }
+
+        # If the file doesn't exist on disk → internal redirect to proxy (no duplicate headers)
+        try_files $uri @hls_proxy;
+    }
+
+    location @hls_proxy {
+        proxy_pass http://travooz_stream;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Mst-Path        "$scheme://$host";
+
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Allow-Methods;
+        proxy_hide_header Access-Control-Allow-Headers;
+        proxy_hide_header Access-Control-Expose-Headers;
+        proxy_hide_header Access-Control-Max-Age;
+        proxy_hide_header Access-Control-Allow-Credentials;
+        proxy_hide_header X-Powered-By;
+        proxy_hide_header Server;
+
+        add_header Access-Control-Allow-Origin  "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Range" always;
+        add_header Access-Control-Expose-Headers "Content-Length, Content-Range, Accept-Ranges" always;
+        add_header Cache-Control "no-cache" always;
+
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin   "*" always;
+            add_header Access-Control-Allow-Methods  "GET, HEAD, OPTIONS" always;
+            add_header Access-Control-Allow-Headers  "Range" always;
+            add_header Access-Control-Max-Age        86400 always;
+            add_header Content-Length 0;
+            return 204;
+        }
+
+        proxy_buffering off;
+        proxy_read_timeout 86400s;
+    }
+    # ═══════════════════════════════════════════════════════════════
+    # 6. LIVE endpoints (MistServer) — generic
+    # ═══════════════════════════════════════════════════════════════
+    location ^~ /live/ {
+        proxy_pass http://travooz_stream;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Mst-Path        "$scheme://$host";
+
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Allow-Methods;
+        proxy_hide_header Access-Control-Allow-Headers;
+
+        add_header Access-Control-Allow-Origin  "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Range" always;
+
+        proxy_buffering off;
+        proxy_read_timeout 86400s;
+    }
+
+    # ═══════════════════════════════════════════════════════════════
+    # 7. VOD — auto-serve any channel from disk
+    # ═══════════════════════════════════════════════════════════════
+    location ~ ^/vod/(?<channel>[^/]+)/(?<file>.+)$ {
+        alias /var/www/live.travooz.rw/vod/$channel/$file;
+        autoindex off;
+
+        types {
+            video/mp2t        ts;
+            video/mp4         mp4;
+            application/octet-stream  bin;
+        }
+        default_type application/octet-stream;
+
+        add_header Access-Control-Allow-Origin  "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Range" always;
+        add_header Access-Control-Expose-Headers "Content-Length, Content-Range, Accept-Ranges" always;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+
+        try_files $uri =404;
+    }
+
+}
+
+# ── HTTPS :443 — www redirect to apex ──────────────────────────
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name www.channels.travooz.com;
+
+    ssl_certificate     /etc/letsencrypt/live/channels.travooz.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/channels.travooz.com/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    return 301 https://channels.travooz.com$request_uri;
+}

@@ -5,20 +5,26 @@ import { reportsService } from "../services/reports.service";
 export class ReportsController {
   async run(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
+      const query = (key: string) =>
+        typeof req.query[key] === "string"
+          ? String(req.query[key])
+          : undefined;
       const data = await reportsService.run(
         req.organizationRef!,
         String(req.params.type),
         {
-          dateFrom:
-            typeof req.query.dateFrom === "string"
-              ? req.query.dateFrom
-              : undefined,
-          dateTo:
-            typeof req.query.dateTo === "string" ? req.query.dateTo : undefined,
-          status:
-            typeof req.query.status === "string" ? req.query.status : undefined,
-          search:
-            typeof req.query.search === "string" ? req.query.search : undefined,
+          dateFrom: query("dateFrom"),
+          dateTo: query("dateTo"),
+          status: query("status"),
+          search: query("search"),
+          purchaseDateFrom: query("purchaseDateFrom"),
+          purchaseDateTo: query("purchaseDateTo"),
+          salesDateFrom: query("salesDateFrom"),
+          salesDateTo: query("salesDateTo"),
+          item: query("item"),
+          size: query("size"),
+          academicYear: query("academicYear"),
+          term: query("term"),
         },
       );
       res.json({ success: true, data });

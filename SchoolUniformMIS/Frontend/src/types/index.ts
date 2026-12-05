@@ -102,6 +102,23 @@ export interface StockBalance {
   variant?: UniformVariant;
 }
 
+export interface StockPurchase {
+  id: string;
+  organizationId: string;
+  variantId: string;
+  quantity: number;
+  reference?: string | null;
+  notes?: string | null;
+  createdBy?: string | null;
+  createdAt: string;
+  unitCost: number;
+  totalCost: number;
+  supplier: string;
+  academicYear: string;
+  term: string;
+  variant: UniformVariant & { product: UniformProduct };
+}
+
 export interface UniformVariant {
   id: string;
   organizationId: string;

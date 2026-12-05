@@ -29,6 +29,19 @@ export class InventoryController {
     }
   }
 
+  async listPurchases(
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const data = await inventoryService.listPurchases(req.organizationRef!);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async adjustStock(
     req: AuthenticatedRequest,
     res: Response,

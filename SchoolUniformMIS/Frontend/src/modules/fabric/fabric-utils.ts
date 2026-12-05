@@ -37,3 +37,39 @@ export function academicYearOptions(around = new Date().getFullYear()) {
     formatAcademicYear,
   );
 }
+
+export const TERM_OPTIONS = ["Term 1", "Term 2", "Term 3"] as const;
+
+/** Academic year (e.g. 2025-2026) that a date belongs to. */
+export function academicYearOfDate(value?: string | Date | null): string {
+  if (!value) return "";
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  const year = d.getFullYear();
+  const start = d.getMonth() >= 8 ? year : year - 1;
+  return `${start}-${start + 1}`;
+}
+
+/** Term that a date belongs to (Term 1: Sep–Dec, Term 2: Jan–Apr, Term 3: May–Aug). */
+export function termOfDate(value?: string | Date | null): string {
+  if (!value) return "";
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  const month = d.getMonth();
+  if (month >= 8) return "Term 1";
+  if (month <= 3) return "Term 2";
+  return "Term 3";
+}
+
+/** Filter records by academic year and/or term using their date value. */
+export function matchesAcademicPeriod(
+  value: string | Date | null | undefined,
+  year: string,
+  term: string,
+): boolean {
+  if (!year && !term) return true;
+  if (!value) return false;
+  if (year && academicYearOfDate(value) !== year) return false;
+  if (term && termOfDate(value) !== term) return false;
+  return true;
+}

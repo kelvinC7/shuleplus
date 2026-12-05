@@ -1,0 +1,11 @@
+server {
+    listen 8089;
+    server_name _;
+
+    root /var/www/mtms-frontend;
+    index index.html;
+
+    location / {
+        try_files $uri /index.html;
+    }
+}

@@ -159,15 +159,17 @@ export function FabricDashboardView() {
 
   return (
     <PlatformPageLayout
-      title="Fabric Management"
-      subtitle="Stock, usage, and production outlook for this term."
+      subtitle="Stock, usage, and production at a glance."
       actions={
         <div className="flex flex-wrap gap-2">
-          <Link href="/fabric-stock-in" className="btn-primary">
-            <ArrowDownToLine className="h-4 w-4" /> Stock In
+          <Link href="/fabric-stock-in" className="btn-primary !py-2">
+            <ArrowDownToLine className="h-4 w-4" /> Add Fabric In
           </Link>
-          <Link href="/fabric-stock-out" className="btn-secondary">
-            <ArrowUpFromLine className="h-4 w-4" /> Stock Out
+          <Link href="/fabric-stock-out" className="btn-secondary !py-2">
+            <ArrowUpFromLine className="h-4 w-4" /> Add Fabric Out
+          </Link>
+          <Link href="/fabric-reports" className="btn-secondary !py-2">
+            <Package className="h-4 w-4" /> Reports
           </Link>
         </div>
       }

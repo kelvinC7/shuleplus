@@ -1,0 +1,64 @@
+events {
+    worker_connections 1024;
+}
+
+http {
+    upstream frontend {
+        server babyeyi-frontend:80;
+    }
+
+    upstream backend {
+        server babyeyi-backend:5000;
+    }
+
+    # HTTP server - redirect to HTTPS
+    server {
+        listen 80;
+        listen [::]:80;
+      #  server_name babyeyi.rw www.babyeyi.rw;
+        
+        # For Let's Encrypt verification
+        location /.well-known/acme-challenge/ {
+            root /var/www/certbot;
+        }
+        
+        return 301 https://$server_name$request_uri;
+    }
+
+    # HTTPS server (if you have SSL)
+    server {
+        listen 443 ssl http2;
+        listen [::]:443 ssl http2;
+        server_name babyeyi.rw www.babyeyi.rw;
+
+        # SSL certificates (uncomment when you have them)
+        # ssl_certificate /etc/nginx/ssl/babyeyi.crt;
+        # ssl_certificate_key /etc/nginx/ssl/babyeyi.key;
+        
+        # SSL settings
+        ssl_protocols TLSv1.2 TLSv1.3;
+        ssl_ciphers HIGH:!aNULL:!MD5;
+
+        # Frontend
+        location / {
+            proxy_pass http://frontend;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # Backend API
+        location /api {
+            proxy_pass http://backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection 'upgrade';
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+    }
+}

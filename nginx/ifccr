@@ -1,0 +1,25 @@
+server {
+    listen 443 ssl;
+
+    server_name ifccr.com www.ifccr.com;
+
+    root /root/Projects/ifccr;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    ssl_certificate /etc/letsencrypt/live/ifccr.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/ifccr.com/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+}
+
+server {
+    listen 80;
+
+    server_name ifccr.com www.ifccr.com;
+
+    return 301 https://ifccr.com$request_uri;
+}

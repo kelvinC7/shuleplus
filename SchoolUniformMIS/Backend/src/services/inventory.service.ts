@@ -48,6 +48,45 @@ export class InventoryService {
     return filters.lowStockOnly ? rows.filter((r) => r.isLowStock) : rows;
   }
 
+  async listPurchases(organizationId: string) {
+    const movements = await prisma.stockMovement.findMany({
+      where: { organizationId, type: StockMovementType.IN },
+      include: {
+        variant: { include: { product: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 1000,
+    });
+
+    return movements.map((movement) => {
+      const product = movement.variant.product;
+      const meta = (product.metadata ?? {}) as Record<string, unknown>;
+      const unitCost = Number(
+        movement.variant.costPrice ?? product.costPrice ?? 0,
+      );
+      return {
+        id: movement.id,
+        organizationId: movement.organizationId,
+        variantId: movement.variantId,
+        quantity: movement.quantity,
+        reference: movement.reference,
+        notes: movement.notes,
+        createdBy: movement.createdBy,
+        createdAt: movement.createdAt,
+        unitCost,
+        totalCost: unitCost * movement.quantity,
+        supplier:
+          typeof meta.preferredSupplier === "string"
+            ? meta.preferredSupplier
+            : "",
+        academicYear:
+          typeof meta.academicYear === "string" ? meta.academicYear : "",
+        term: typeof meta.term === "string" ? meta.term : "",
+        variant: movement.variant,
+      };
+    });
+  }
+
   async adjustStock(organizationId: string, input: StockAdjustInput) {
     const variant = await prisma.uniformVariant.findFirst({
       where: { id: input.variantId, organizationId },

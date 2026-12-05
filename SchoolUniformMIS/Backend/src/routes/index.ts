@@ -100,6 +100,9 @@ protectedRouter.get("/stock", (req, res, next) =>
 protectedRouter.post("/stock/adjust", (req, res, next) =>
   inventoryController.adjustStock(req, res, next),
 );
+protectedRouter.get("/stock/purchases", (req, res, next) =>
+  inventoryController.listPurchases(req, res, next),
+);
 
 protectedRouter.get("/students/academic-search", (req, res, next) =>
   studentsController.academicSearch(req, res, next),

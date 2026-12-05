@@ -1,0 +1,170 @@
+# ═══════════════════════════════════════════════════════════════
+# live.travooz.com — Nginx config
+# Serves:
+#   • Travooz TV React SPA        → /var/www/live.travooz.com/client/dist
+#   • Travooz TV Node API (:5005) → /api/*
+#   • MistServer streaming (:8080)→ /hls, /live
+#   • MistServer admin (:4242)    → /mist-admin/, /mist-api/
+#   • VOD files                   → /vod/*
+# Domains: live.travooz.rw  +  www.live.travooz.rw
+# ═══════════════════════════════════════════════════════════════
+
+# ─────────── HTTP :80 — ACME challenge + redirect to HTTPS ───────────
+server {
+    listen 80;
+    listen [::]:80;
+    server_name live.travooz.rw www.live.travooz.rw live.travooz.com www.live.travooz.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/live.travooz.rw;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+    return 301 https://$host$request_uri;
+}
+}
+
+# ─────────── HTTPS :443 — main app ───────────
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name live.travooz.rw www.live.travooz.rw;
+
+    # ─── TLS ───
+    ssl_certificate     /etc/letsencrypt/live/live.travooz.rw/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/live.travooz.rw/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+   
+    # Additional certificate (.com)
+    ssl_certificate     /etc/letsencrypt/live/live.travooz.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/live.travooz.com/privkey.pem;    
+
+    # ─── Logs ───
+    access_log /var/log/nginx/live.travooz.rw.access.log;
+    error_log  /var/log/nginx/live.travooz.rw.error.log;
+
+    # ─── Canonical hostname: www → apex ───
+    if ($host = www.live.travooz.rw) {
+        return 301 https://live.travooz.rw$request_uri;
+    }
+
+    client_max_body_size 25M;
+
+    # ═══════════════════════════════════════════════════════════
+    # 1. TRAVOOZ TV NODE API   (backend on :5050)
+    #    MUST be declared before the SPA catch-all.
+    # ═══════════════════════════════════════════════════════════
+    location ^~ /api/ {
+        proxy_pass http://127.0.0.1:7707/api/;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+
+        proxy_buffering off;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+    }
+
+    # ═══════════════════════════════════════════════════════════
+    # 2. MISTSERVER ADMIN UI + WebSocket  (:4242, renamed path)
+    # ═══════════════════════════════════════════════════════════
+    location ^~ /mist-admin/ {
+        proxy_pass http://127.0.0.1:4242/;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 86400s;
+        proxy_connect_timeout 120s;
+    }
+
+    # ═══════════════════════════════════════════════════════════
+    # 3. MISTSERVER API  (:4242, renamed path)
+    # ═══════════════════════════════════════════════════════════
+    location ^~ /mist-api/ {
+        proxy_pass http://127.0.0.1:4242/;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 86400s;
+    }
+
+    # ═══════════════════════════════════════════════════════════
+    # 4. VOD endpoints  (unchanged from your original)
+    # ═══════════════════════════════════════════════════════════
+    location /vod/travooz/latest.ts {
+        alias /var/www/live.travooz.rw/vod/travooz/latest.ts;
+        add_header Content-Type video/mp2t;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control "no-cache, must-revalidate";
+        try_files $uri =404;
+    }
+
+    location /vod/travooz1/latest.ts {
+        alias /var/www/live.travooz.rw/vod/travooz1/latest.ts;
+        add_header Content-Type video/mp2t;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control "no-cache, must-revalidate";
+        try_files $uri =404;
+    }
+
+    location /vod {
+        alias /var/www/live.travooz.rw/vod;
+        autoindex off;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control "no-cache, must-revalidate";
+    }
+
+
+    # ═══════════════════════════════════════════════════════════
+    # 6. TRAVOOZ TV REACT SPA  (frontend build)
+    # ═══════════════════════════════════════════════════════════
+    root  /var/www/live.travooz.com/client/dist;
+    index index.html;
+
+    # HTML — never cache, always serve latest deploy
+    location ~ \.html$ {
+        try_files $uri =404;
+        add_header Cache-Control "no-cache";
+    }
+
+    # Static hashed assets — long cache
+    location ~* \.(css|js|jpg|jpeg|png|gif|ico|svg|webp|woff|woff2|ttf|eot|mp4|webm|map)$ {
+        expires 30d;
+        add_header Cache-Control "public, immutable";
+        access_log off;
+    }
+
+    # SPA fallback — React Router handles all unknown paths
+    # (/programmes, /schedule, /admin/login, /admin/channels, ...)
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+location ^~ /uploads/ {
+    proxy_pass http://127.0.0.1:7707;
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+}

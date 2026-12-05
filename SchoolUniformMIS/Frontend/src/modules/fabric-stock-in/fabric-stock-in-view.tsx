@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { FileSpreadsheet, FileText, Plus, X } from "lucide-react";
+import { AlertTriangle, FileSpreadsheet, FileText, Layers, Package, Plus, Wallet, X } from "lucide-react";
 import { toast } from "sonner";
 import { PlatformPageLayout } from "@/components/platform-page-layout";
 import {
@@ -9,18 +9,21 @@ import {
   type PlatformTableColumn,
 } from "@/components/platform-data-table";
 import { ListFilterBar, ListToolbar, StatusBadge, DateRangeFilter, inDateRange } from "@/components/list-ui";
+import { StatCard, StatsGrid } from "@/components/stat-card";
 import { useAuth } from "@/contexts/auth-context";
 import { usePagedRows } from "@/hooks/use-paged-rows";
 import { exportToExcel, exportToPdf } from "@/lib/export-utils";
 import { uniformApi } from "@/services/uniform-api";
 import type { Fabric } from "@/types";
 import {
+  TERM_OPTIONS,
   academicYearOptions,
   currentAcademicYear,
   estimatePieces,
   fabricStatus,
   fmtMeters,
   fmtMoney,
+  matchesAcademicPeriod,
 } from "@/modules/fabric/fabric-utils";
 
 const emptyForm = {
@@ -56,6 +59,8 @@ export function FabricStockInView() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [colorFilter, setColorFilter] = useState("");
+  const [yearFilter, setYearFilter] = useState("");
+  const [termFilter, setTermFilter] = useState("");
   const [specificDate, setSpecificDate] = useState("");
   const [weekDate, setWeekDate] = useState("");
   const [dateFrom, setDateFrom] = useState("");
@@ -147,6 +152,8 @@ export function FabricStockInView() {
       const stockDate = f.purchaseDate ?? f.updatedAt;
       if (!inSpecificDate(stockDate, specificDate)) return false;
       if (!inDateRange(stockDate, effectiveFrom, effectiveTo)) return false;
+      if (!matchesAcademicPeriod(stockDate, yearFilter, termFilter))
+        return false;
       if (
         q &&
         !`${f.name} ${f.color ?? ""} ${f.rollNumber ?? ""} ${f.supplier?.name ?? ""}`
@@ -157,10 +164,31 @@ export function FabricStockInView() {
       }
       return true;
     });
-  }, [fabrics, search, statusFilter, colorFilter, specificDate, effectiveFrom, effectiveTo]);
+  }, [fabrics, search, statusFilter, colorFilter, specificDate, effectiveFrom, effectiveTo, yearFilter, termFilter]);
 
   const { page, pageSize, totalPages, pageRows, setPage, setPageSize } =
     usePagedRows(filtered);
+
+  const kpis = useMemo(() => {
+    const totalMeters = filtered.reduce(
+      (s, f) => s + Number(f.metersRemaining),
+      0,
+    );
+    const stockValue = filtered.reduce(
+      (s, f) => s + Number(f.metersRemaining) * Number(f.cost),
+      0,
+    );
+    const lowStock = filtered.filter((f) => {
+      const rem = Number(f.metersRemaining);
+      return rem > 0 && rem < 50;
+    }).length;
+    return {
+      rolls: filtered.length,
+      totalMeters,
+      stockValue,
+      lowStock,
+    };
+  }, [filtered]);
 
   function openCreate() {
     setEditing(null);
@@ -320,10 +348,18 @@ export function FabricStockInView() {
   }, [filtered]);
 
   function periodLabel() {
-    if (specificDate) return `Date: ${new Date(`${specificDate}T00:00:00`).toLocaleDateString()}`;
-    if (weekDate) return `Week: ${weekLabelForDate(weekDate)}`;
-    if (effectiveFrom || effectiveTo) return `Period: ${effectiveFrom || "…"} to ${effectiveTo || "…"}`;
-    return "All dates";
+    const parts: string[] = [];
+    if (specificDate)
+      parts.push(
+        `Date: ${new Date(`${specificDate}T00:00:00`).toLocaleDateString()}`,
+      );
+    else if (weekDate) parts.push(`Week: ${weekLabelForDate(weekDate)}`);
+    else if (effectiveFrom || effectiveTo)
+      parts.push(`Period: ${effectiveFrom || "…"} to ${effectiveTo || "…"}`);
+    else parts.push("All dates");
+    if (yearFilter) parts.push(`Year: ${yearFilter}`);
+    if (termFilter) parts.push(termFilter);
+    return parts.join(" · ");
   }
 
   async function handlePdf(weekMode = false) {
@@ -472,8 +508,7 @@ export function FabricStockInView() {
 
   return (
     <PlatformPageLayout
-      title="Fabric Stock In"
-      subtitle="Record purchases with live cost and stock preview."
+      subtitle="Record fabric purchases and keep stock levels current."
       actions={
         <div className="flex flex-wrap gap-2">
           <button
@@ -504,13 +539,41 @@ export function FabricStockInView() {
             <FileSpreadsheet size={15} />
             {exporting === "excel" ? "Exporting…" : "Export Excel"}
           </button>
-          <button type="button" className="btn-primary" onClick={openCreate}>
-            <Plus className="h-4 w-4" /> New Fabric Stock
+          <button type="button" className="btn-primary !py-2" onClick={openCreate}>
+            <Plus className="h-4 w-4" /> Add Fabric In
           </button>
         </div>
       }
     >
       <div className="space-y-4">
+        <StatsGrid>
+          <StatCard
+            label="Stock-In Rolls"
+            value={kpis.rolls}
+            icon={<Package size={20} strokeWidth={1.75} />}
+            hint="Matching filters"
+          />
+          <StatCard
+            label="Available Fabric"
+            value={fmtMeters(kpis.totalMeters)}
+            icon={<Layers size={20} strokeWidth={1.75} />}
+            hint="Meters remaining"
+          />
+          <StatCard
+            label="Stock Value"
+            value={fmtMoney(kpis.stockValue)}
+            icon={<Wallet size={20} strokeWidth={1.75} />}
+            hint="Remaining meters × cost"
+          />
+          <StatCard
+            label="Low Stock"
+            value={kpis.lowStock}
+            valueClassName={kpis.lowStock ? "text-amber-600" : undefined}
+            icon={<AlertTriangle size={20} strokeWidth={1.75} />}
+            hint="Rolls under 50 m"
+          />
+        </StatsGrid>
+
         <ListFilterBar
           search={search}
           onSearchChange={(v) => {
@@ -543,11 +606,33 @@ export function FabricStockInView() {
               },
               options: colorOptions,
             },
+            {
+              key: "year",
+              label: "Academic Year",
+              value: yearFilter,
+              onChange: (v) => {
+                setYearFilter(v);
+                setPage(1);
+              },
+              options: academicYearOptions().map((y) => ({ value: y, label: y })),
+            },
+            {
+              key: "term",
+              label: "Term",
+              value: termFilter,
+              onChange: (v) => {
+                setTermFilter(v);
+                setPage(1);
+              },
+              options: TERM_OPTIONS.map((t) => ({ value: t, label: t })),
+            },
           ]}
           onReset={() => {
             setSearch("");
             setStatusFilter("");
             setColorFilter("");
+            setYearFilter("");
+            setTermFilter("");
             setSpecificDate("");
             setWeekDate("");
             setDateFrom("");
@@ -616,10 +701,10 @@ export function FabricStockInView() {
           data={pageRows}
           rowKey={(f) => f.id}
           loading={loading}
-          emptyMessage="No fabrics yet. Add your first stock-in."
+          emptyMessage="No fabric stock yet. Add your first stock-in."
           emptyAction={
             <button type="button" className="btn-primary" onClick={openCreate}>
-              <Plus size={15} /> New Fabric Stock
+              <Plus size={15} /> Add Fabric In
             </button>
           }
           selected={selected}
@@ -678,10 +763,10 @@ export function FabricStockInView() {
             <div className="flex items-center justify-between border-b border-border bg-white px-4 py-3 sm:px-6">
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-primary">
-                  {editing ? "Edit Fabric" : "Stock In"}
+                  {editing ? "Edit Fabric In" : "Fabric In"}
                 </p>
                 <h3 className="text-lg font-bold text-navy">
-                  {editing ? "Update Fabric Stock" : "New Fabric Stock"}
+                  {editing ? "Update Fabric Stock" : "Add Fabric In"}
                 </h3>
               </div>
               <button

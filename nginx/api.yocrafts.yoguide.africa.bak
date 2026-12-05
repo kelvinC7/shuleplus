@@ -1,0 +1,41 @@
+server {
+    listen 443 ssl;
+    server_name api.yocrafts.yoguide.africa;
+
+    # High-capacity upload & timeout settings to prevent big data errors
+    client_max_body_size 500M;
+    proxy_read_timeout 600s;
+    proxy_connect_timeout 600s;
+    proxy_send_timeout 600s;
+    client_body_buffer_size 128k;
+    proxy_buffers 32 4k;
+    proxy_buffer_size 16k;
+
+    # SSL paths matching your Certbot directory patterns
+    ssl_certificate /etc/letsencrypt/live/api.yocrafts.yoguide.africa/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.yocrafts.yoguide.africa/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:7005; # Routes traffic to your port 7005
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_cache_bypass $http_upgrade;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+# Automatic HTTP to HTTPS Redirect
+server {
+    if ($host = api.yocrafts.yoguide.africa) {
+        return 301 https://$host$request_uri;
+    }
+    listen 80;
+    server_name api.yocrafts.yoguide.africa;
+    return 404;
+}

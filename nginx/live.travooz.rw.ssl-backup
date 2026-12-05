@@ -1,0 +1,115 @@
+# HTTP server - handles ACME challenges and redirects to HTTPS
+server {
+    listen 80;
+    server_name live.travooz.rw www.live.travooz.rw;
+
+    # Serve ACME challenge files from local directory
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/live.travooz.rw;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    # Redirect all other HTTP traffic to HTTPS
+    location / {
+        return 301 https://$server_name$request_uri;
+    }
+}
+
+# HTTPS on default port 443
+server {
+    listen 443 ssl http2;
+    server_name live.travooz.rw www.live.travooz.rw;
+
+    # SSL Certificate
+    ssl_certificate /etc/letsencrypt/live/live.travooz.rw/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/live.travooz.rw/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    # Logs
+    access_log /var/log/nginx/live.travooz.rw.access.log;
+    error_log /var/log/nginx/live.travooz.rw.error.log;
+
+    # Proxy to MistServer
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        
+        # Streaming optimizations
+        proxy_read_timeout 300s;
+        proxy_connect_timeout 75s;
+        proxy_send_timeout 300s;
+        proxy_buffering off;
+    }
+
+    # HLS streaming endpoint
+    location /hls {
+        proxy_pass http://127.0.0.1:8080/hls;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Cache-Control no-cache;
+        proxy_buffering off;
+    }
+}
+
+# HTTPS on port 8080
+server {
+    listen 8080 ssl http2;
+    server_name live.travooz.rw www.live.travooz.rw;
+
+    ssl_certificate /etc/letsencrypt/live/live.travooz.rw/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/live.travooz.rw/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+    }
+
+    location /hls {
+        proxy_pass http://127.0.0.1:8080/hls;
+        proxy_set_header Host $host;
+        add_header Access-Control-Allow-Origin *;
+        proxy_buffering off;
+    }
+}
+
+# HTTPS on port 4242
+server {
+    listen 4242 ssl http2;
+    server_name live.travooz.rw www.live.travooz.rw;
+
+    ssl_certificate /etc/letsencrypt/live/live.travooz.rw/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/live.travooz.rw/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+    }
+
+    location /hls {
+        proxy_pass http://127.0.0.1:8080/hls;
+        proxy_set_header Host $host;
+        add_header Access-Control-Allow-Origin *;
+        proxy_buffering off;
+    }
+}

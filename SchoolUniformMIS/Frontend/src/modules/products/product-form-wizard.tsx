@@ -18,6 +18,7 @@ import { useSettings } from "@/contexts/settings-context";
 import { useAcademicPeriod } from "@/contexts/academic-period-context";
 import { uniformApi } from "@/services/uniform-api";
 import type { FabricIssue, Tailor, UniformProduct } from "@/types";
+import { estimatePieces } from "@/modules/fabric/fabric-utils";
 import {
   GENDER_OPTIONS,
   PRODUCT_COLORS,
@@ -102,12 +103,23 @@ function ToggleChip({
   );
 }
 
-function fabricIssueLabel(issue: FabricIssue): string {
+function fabricIssueLabel(issue: FabricIssue, finished = false): string {
   const name = issue.fabric?.name ?? "Fabric";
   const color = issue.fabric?.color ? ` (${issue.fabric.color})` : "";
   const meters = Number(issue.meters || 0).toFixed(1);
   const date = new Date(issue.issuedAt).toLocaleDateString();
-  return `${name}${color} · ${meters} m stock-out · ${date}`;
+  const estimated =
+    issue.expectedPieces && issue.expectedPieces > 0
+      ? issue.expectedPieces
+      : estimatePieces(Number(issue.meters || 0));
+  return `${name}${color} · ${meters} m stock-out · Estimated ${estimated} pcs · ${date}${finished ? " · finished" : ""}`;
+}
+
+function isFinishedBatch(issue: FabricIssue, usedIssueIds: Set<string>) {
+  return (
+    usedIssueIds.has(issue.id) ||
+    Number(issue.fabric?.metersRemaining ?? 0) <= 0
+  );
 }
 
 export function ProductFormWizard({
@@ -128,6 +140,8 @@ export function ProductFormWizard({
   const [saving, setSaving] = useState(false);
   const [fabricIssues, setFabricIssues] = useState<FabricIssue[]>([]);
   const [tailors, setTailors] = useState<Tailor[]>([]);
+  const [usedIssueIds, setUsedIssueIds] = useState<Set<string>>(new Set());
+  const [showFinishedBatches, setShowFinishedBatches] = useState(false);
   const [customSize, setCustomSize] = useState("");
   const [customColor, setCustomColor] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -139,6 +153,7 @@ export function ProductFormWizard({
     setStepId("basic");
     setCustomSize("");
     setCustomColor("");
+    setShowFinishedBatches(false);
     void Promise.all([
       fabricEnabled
         ? uniformApi.fabricIssues.list().catch(() => [])
@@ -146,9 +161,20 @@ export function ProductFormWizard({
       settings?.enableTailoring
         ? uniformApi.tailors.list().catch(() => [])
         : Promise.resolve([]),
-    ]).then(([issues, t]) => {
+      fabricEnabled
+        ? uniformApi.products.list().catch(() => [])
+        : Promise.resolve([]),
+    ]).then(([issues, t, products]) => {
       setFabricIssues(issues as FabricIssue[]);
       setTailors(t as Tailor[]);
+      const used = new Set<string>();
+      for (const product of products as UniformProduct[]) {
+        const meta = (product.metadata ?? {}) as Record<string, unknown>;
+        if (typeof meta.fabricIssueId === "string" && meta.fabricIssueId) {
+          used.add(meta.fabricIssueId);
+        }
+      }
+      setUsedIssueIds(used);
     });
   }, [open, editProduct, fabricEnabled, settings?.enableTailoring]);
 
@@ -173,6 +199,27 @@ export function ProductFormWizard({
   const activeStep = steps[stepIndex] ?? steps[0];
   const metrics = useMemo(() => calcFormMetrics(form), [form]);
   const totalVariantStock = useMemo(() => calcTotalVariantStock(form), [form]);
+  const finishedBatchCount = useMemo(
+    () =>
+      fabricIssues.filter((issue) => isFinishedBatch(issue, usedIssueIds))
+        .length,
+    [fabricIssues, usedIssueIds],
+  );
+  const selectableIssues = useMemo(() => {
+    const list = showFinishedBatches
+      ? fabricIssues
+      : fabricIssues.filter((issue) => !isFinishedBatch(issue, usedIssueIds));
+    if (form.fabricIssueId && !list.some((i) => i.id === form.fabricIssueId)) {
+      const current = fabricIssues.find((i) => i.id === form.fabricIssueId);
+      if (current) return [current, ...list];
+    }
+    return list;
+  }, [
+    fabricIssues,
+    showFinishedBatches,
+    usedIssueIds,
+    form.fabricIssueId,
+  ]);
 
   useEffect(() => {
     if (!form.toggles.hasVariants) return;
@@ -297,7 +344,7 @@ export function ProductFormWizard({
         toast.success(draft ? "Draft saved" : "Product updated");
       } else {
         await uniformApi.products.create(payload);
-        toast.success(draft ? "Draft saved" : "Uniform item created");
+        toast.success(draft ? "Draft saved" : "Uniform purchase recorded");
       }
       onSaved();
       onClose();
@@ -334,12 +381,12 @@ export function ProductFormWizard({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-[11px] font-medium text-muted">
-                Uniforms / Uniform Items / {editProduct ? "Edit" : "New"}{" "}
-                Uniform Item
+                Uniform Management / Uniform Purchase /{" "}
+                {editProduct ? "Edit" : "New"} Purchase
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold text-navy sm:text-xl">
-                  {editProduct ? "Edit Uniform Item" : "New Uniform Item"}
+                  {editProduct ? "Edit Uniform Purchase" : "New Uniform Purchase"}
                 </h2>
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -698,12 +745,12 @@ export function ProductFormWizard({
 
               {activeStep.id === "inventory" ? (
                 <SectionCard
-                  title="Inventory Settings"
-                  hint="Opening stock and storage details."
+                  title="Uniform Stock In"
+                  hint="Purchase quantity, unit and minimum sale settings."
                 >
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
-                      <FieldLabel>Opening Stock</FieldLabel>
+                      <FieldLabel>Opening / Purchased Stock</FieldLabel>
                       <input
                         className="input"
                         type="number"
@@ -1002,7 +1049,23 @@ export function ProductFormWizard({
                 >
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="sm:col-span-2">
-                      <FieldLabel>Fabric stock-out batch</FieldLabel>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <FieldLabel>Fabric stock-out batch</FieldLabel>
+                        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-muted">
+                          <input
+                            type="checkbox"
+                            className="accent-primary"
+                            checked={showFinishedBatches}
+                            onChange={(e) =>
+                              setShowFinishedBatches(e.target.checked)
+                            }
+                          />
+                          Show finished batches
+                          {finishedBatchCount > 0
+                            ? ` (${finishedBatchCount})`
+                            : ""}
+                        </label>
+                      </div>
                       <select
                         className="input"
                         value={form.fabricIssueId}
@@ -1011,11 +1074,14 @@ export function ProductFormWizard({
                         }
                       >
                         <option value="">
-                          Choose a stock-out (create under Fabric → Stock Out)
+                          Choose a stock-out (create under Fabric → Out)
                         </option>
-                        {fabricIssues.map((issue) => (
+                        {selectableIssues.map((issue) => (
                           <option key={issue.id} value={issue.id}>
-                            {fabricIssueLabel(issue)}
+                            {fabricIssueLabel(
+                              issue,
+                              isFinishedBatch(issue, usedIssueIds),
+                            )}
                           </option>
                         ))}
                       </select>
@@ -1024,10 +1090,15 @@ export function ProductFormWizard({
                           No fabric stock-outs yet. Stock in fabric, then record
                           stock-out meters before linking a uniform item.
                         </p>
+                      ) : selectableIssues.length === 0 ? (
+                        <p className="mt-1 text-[11px] text-amber-700">
+                          All fabric batches are already finished. Turn on
+                          “Show finished batches” to view them.
+                        </p>
                       ) : null}
                     </div>
                     <div>
-                      <FieldLabel>Uniform output (pieces)</FieldLabel>
+                      <FieldLabel>Estimated uniform output (pieces)</FieldLabel>
                       <input
                         className="input"
                         type="number"
@@ -1297,7 +1368,8 @@ export function ProductFormWizard({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-muted">
-              Creating uniform item. Step {stepIndex + 1} of {steps.length}
+              Recording uniform purchase. Step {stepIndex + 1} of{" "}
+              {steps.length}
             </p>
             <div className="flex flex-wrap gap-2">
               <button

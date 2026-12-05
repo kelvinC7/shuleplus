@@ -7,6 +7,7 @@ import {
   Banknote,
   Building2,
   Check,
+  Search,
   Smartphone,
   X,
 } from "lucide-react";
@@ -28,7 +29,7 @@ import { DistributionReceipt, printDistributionReceipt, type ReceiptData } from 
 
 const STEPS = ["Student", "Items", "Pricing", "Payment", "Done"] as const;
 
-type PayMethod = "CASH" | "MfBILE_MfNEY" | "BANK";
+type PayMethod = "CASH" | "MOBILE_MONEY" | "BANK";
 
 interface CartLine {
   variantId: string;
@@ -51,7 +52,7 @@ function stockTone(available: number) {
 }
 
 function stockLabel(available: number) {
-  if (available <= 0) return "fut of stock";
+  if (available <= 0) return "Out of stock";
   if (available < 10) return `Low · ${available}`;
   return `${available} available`;
 }
@@ -118,6 +119,8 @@ export function DistributionWizard({
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  const [itemQuery, setItemQuery] = useState("");
+  const [showOutOfStock, setShowOutOfStock] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -139,6 +142,8 @@ export function DistributionWizard({
     setBankOther("");
     setNotes("");
     setReceipt(null);
+    setItemQuery("");
+    setShowOutOfStock(false);
   }, [open, preselectStudentId, periodYear, periodTerm]);
 
   const classOptions = useMemo(
@@ -182,9 +187,27 @@ export function DistributionWizard({
   const isPartial = paidToday > 0 && paidToday < total;
   const isUnpaid = paidToday <= 0 && total > 0;
 
+  const filteredStock = useMemo(() => {
+    const q = itemQuery.trim().toLowerCase();
+    return stock.filter((row) => {
+      if (!showOutOfStock && row.available <= 0) return false;
+      if (!q) return true;
+      const name = row.variant?.product?.name ?? "";
+      const sku = row.variant?.sku ?? "";
+      const size = row.variant?.size ?? "";
+      const color = row.variant?.color ?? "";
+      return `${name} ${sku} ${size} ${color}`.toLowerCase().includes(q);
+    });
+  }, [stock, itemQuery, showOutOfStock]);
+
+  const outOfStockCount = useMemo(
+    () => stock.filter((row) => row.available <= 0).length,
+    [stock],
+  );
+
   function toggleLine(row: StockBalance) {
     if (row.available <= 0) {
-      toast.error("fut of stock");
+      toast.error("This item is out of stock");
       return;
     }
     setCart((prev) => {
@@ -248,7 +271,7 @@ export function DistributionWizard({
       toast.error("Select a student and at least one item");
       return;
     }
-    if (method === "MfBILE_MfNEY" && !phone.trim()) {
+    if (method === "MOBILE_MONEY" && !phone.trim()) {
       toast.error("Enter mobile money phone number");
       return;
     }
@@ -272,7 +295,7 @@ export function DistributionWizard({
     const paymentRefs = [
       academicYear.trim() ? `Year: ${academicYear.trim()}` : null,
       term ? `Term: ${term}` : null,
-      method === "MfBILE_MfNEY" && phone.trim()
+      method === "MOBILE_MONEY" && phone.trim()
         ? `Phone: ${phone.trim()}`
         : null,
       method === "BANK" && bankName ? `Bank: ${bankName}` : null,
@@ -331,7 +354,7 @@ export function DistributionWizard({
         schoolName: orgName,
         issuedBy: issuerName || undefined,
         paymentMethod:
-          method === "MfBILE_MfNEY"
+          method === "MOBILE_MONEY"
             ? "Mobile Money"
             : method === "BANK"
               ? bankName || "Bank"
@@ -647,9 +670,32 @@ export function DistributionWizard({
 
                 {step === 1 ? (
                   <div className="space-y-3">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <div className="relative min-w-0 flex-1">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                        <input
+                          className="input !rounded-xl pl-9"
+                          value={itemQuery}
+                          onChange={(e) => setItemQuery(e.target.value)}
+                          placeholder="Search item, size or color…"
+                        />
+                      </div>
+                      <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-border px-3 py-2 text-xs font-medium text-muted">
+                        <input
+                          type="checkbox"
+                          className="accent-primary"
+                          checked={showOutOfStock}
+                          onChange={(e) =>
+                            setShowOutOfStock(e.target.checked)
+                          }
+                        />
+                        Show out of stock
+                        {outOfStockCount > 0 ? ` (${outOfStockCount})` : ""}
+                      </label>
+                    </div>
                     <p className="text-xs text-muted">
-                      Tap items to select. Green = in stock · amber = low · red
-                      = out.
+                      Tap items to add them to the sale. Out-of-stock items are
+                      hidden by default.
                     </p>
                     <div className="overflow-hidden rounded-xl border border-border">
                       <div className="overflow-x-auto">
@@ -664,7 +710,7 @@ export function DistributionWizard({
                             </tr>
                           </thead>
                           <tbody>
-                            {stock.map((row) => {
+                            {filteredStock.map((row) => {
                               const selected = cart.find(
                                 (c) => c.variantId === row.variantId,
                               );
@@ -733,6 +779,14 @@ export function DistributionWizard({
                           </tbody>
                         </table>
                       </div>
+                      {!filteredStock.length ? (
+                        <p className="px-4 py-8 text-center text-sm text-muted">
+                          No items match this search
+                          {outOfStockCount > 0 && !showOutOfStock
+                            ? " (out-of-stock items are hidden)"
+                            : "."}
+                        </p>
+                      ) : null}
                     </div>
                     {cart.length ? (
                       <p className="text-xs font-medium text-navy">
@@ -748,7 +802,7 @@ export function DistributionWizard({
                     <div className="overflow-hidden rounded-xl border border-border">
                       <div className="border-b border-border bg-slate-50/80 px-4 py-3">
                         <p className="text-sm font-bold text-navy">
-                          frder summary
+                          Order summary
                         </p>
                         <p className="text-xs text-muted">
                           Based on selling price × quantity
@@ -890,7 +944,7 @@ export function DistributionWizard({
                             icon: Banknote,
                           },
                           {
-                            id: "MfBILE_MfNEY" as const,
+                            id: "MOBILE_MONEY" as const,
                             label: "Mobile Money",
                             icon: Smartphone,
                           },
@@ -950,7 +1004,7 @@ export function DistributionWizard({
                       </div>
                     </label>
 
-                    {method === "MfBILE_MfNEY" ? (
+                    {method === "MOBILE_MONEY" ? (
                       <label className="block">
                         <span className="mb-1.5 block text-xs font-semibold text-navy">
                           Phone number
